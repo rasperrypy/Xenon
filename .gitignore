@@ -1,0 +1,18 @@
+# Build results
+bin/
+obj/
+*.user
+*.suo
+.vs/
+*.DotSettings.user
+
+# Local research notes, downloads and reverse-engineering scratch files.
+# Nothing here ships with the project.
+.research/
+
+# Freebuff Desktop project metadata
+.freebuff/
+
+# OS files
+Thumbs.db
+.DS_Store

@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFrameworks>netstandard2.0;net8.0</TargetFrameworks>
+    <LangVersion>10.0</LangVersion>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <RootNamespace>Xenon.Core</RootNamespace>
+    <AssemblyName>Xenon.Core</AssemblyName>
+    <Version>1.0.0</Version>
+    <Authors>Xenon</Authors>
+    <Description>Shared package, scanner, patcher, editing and loader-plan logic for Xenon.</Description>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="System.Text.Json" Version="8.0.5" />
+  </ItemGroup>
+
+</Project>
