@@ -20,7 +20,7 @@ More detail for each image: [screenshots/README.md](screenshots/README.md).
 | | |
 | --- | --- |
 | ![Xenon Editor with the showcase mod](screenshots/01-editor-showcase-mod.png) Editor: showcase mod entries and values | ![3D Workshop, plane](screenshots/02-workshop-plane.png) 3D Workshop: new aircraft, real game mesh |
-| ![3D Workshop, missile](screenshots/03-workshop-missile.png) 3D Workshop: missile and nuke entries | ![3D Workshop, nuke](screenshots/04-workshop-nuke.png) 3D Workshop: nuke with real prefab warhead |
+| ![3D Workshop, missile](screenshots/03-workshop-missile.png) 3D Workshop: missile entry and real mesh | ![3D Workshop, nuke](screenshots/04-workshop-nuke.png) 3D Workshop: nuke with real prefab warhead |
 | ![3D Workshop, car](screenshots/05-workshop-car.png) 3D Workshop: ground vehicle | ![3D Workshop, map](screenshots/06-workshop-map.png) 3D Workshop: map scene and airbases |
 
 **Patcher**
