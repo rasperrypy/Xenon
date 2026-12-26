@@ -208,6 +208,42 @@ public class PatcherTests
         Assert.False(File.Exists(Path.Combine(game, "winhttp.dll")));
     }
 
+    [Fact]
+    public void Patch_Creates_Missing_Mods_Folder_And_Unpatch_Removes_BepInEx_Runtime_Artifacts()
+    {
+        using var temp = new TempFolder();
+        var game = temp.Combine("game");
+        MockGameFolder.Create(game);
+        var mods = Path.Combine(game, "mods");
+        if (Directory.Exists(mods)) Directory.Delete(mods, true);
+        var engine = new PatcherEngine(game, TestData.CreateFakePayload(temp.Combine("payload")), TestData.CreateFakeBepInExZip(temp.Combine("BepInEx.zip")), temp.Combine("state"));
+        var patch = engine.Patch();
+        Assert.True(patch.Success, patch.Message);
+        Assert.True(Directory.Exists(mods));
+        var manifest = engine.ReadManifest();
+        Assert.NotNull(manifest);
+        Assert.Contains(manifest!.Files, f => f.Type == "directory" && f.RelativePath == "mods");
+
+        // Simulate one game run: BepInEx writes its log, a generated core config, the loader config and cache files.
+        File.WriteAllText(Path.Combine(game, "BepInEx", "LogOutput.log"), "log");
+        File.WriteAllText(Path.Combine(game, "BepInEx", "LogOutput.log.1"), "old log");
+        File.WriteAllText(Path.Combine(game, "BepInEx", "config", "BepInEx.cfg"), "generated");
+        File.WriteAllText(Path.Combine(game, "BepInEx", "config", "com.xenon.loader.cfg"), "[Menu]");
+        Directory.CreateDirectory(Path.Combine(game, "BepInEx", "cache"));
+        File.WriteAllText(Path.Combine(game, "BepInEx", "cache", "shader.bin"), "cache");
+
+        var unpatch = engine.Unpatch();
+        Assert.True(unpatch.Success, unpatch.Message + " " + string.Join("; ", unpatch.Leftovers));
+        Assert.False(File.Exists(Path.Combine(game, "BepInEx", "LogOutput.log")));
+        Assert.False(File.Exists(Path.Combine(game, "BepInEx", "config", "com.xenon.loader.cfg")));
+        var bepInEx = Path.Combine(game, "BepInEx");
+        var remaining = Directory.Exists(bepInEx) ? string.Join(" | ", Directory.GetFileSystemEntries(bepInEx, "*", SearchOption.AllDirectories)) : string.Empty;
+        var logText = File.Exists(unpatch.LogPath) ? File.ReadAllText(unpatch.LogPath!) : string.Empty;
+        Assert.True(!Directory.Exists(bepInEx), "BepInEx remains: " + remaining + Environment.NewLine + logText);
+        Assert.False(Directory.Exists(mods));
+        Assert.Equal(PatcherStatus.NotPatched, engine.CheckStatus(out _));
+    }
+
     private static string Snapshot(string directory)
     {
         var builder = new StringBuilder();

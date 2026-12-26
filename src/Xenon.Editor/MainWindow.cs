@@ -18,6 +18,7 @@ using Xenon.Core.Editing;
 using Xenon.Core.Mods;
 using Xenon.Core.Packages;
 using Xenon.Core.Scanning;
+using Xenon.Editor.Workshop;
 using Xenon.GameScanner;
 
 namespace Xenon.Editor;
@@ -51,6 +52,7 @@ public sealed class MainWindow : Window
     private readonly Button _saveButton = MakeButton("Save");
     private readonly Button _saveAsButton = MakeButton("Save as...");
     private readonly Button _validateButton = MakeButton("Validate");
+    private readonly Button _workshopButton = MakeButton("3D Workshop", true);
     private readonly TextBlock _modTitle = new() { Foreground = TextBrush, FontWeight = FontWeight.SemiBold, FontSize = 15 };
     private readonly TextBlock _modSubtitle = new() { Foreground = MutedBrush, FontSize = 12, TextWrapping = TextWrapping.Wrap };
     private readonly Button _modsTabButton = MakeButton("My mod (0)");
@@ -157,12 +159,14 @@ public sealed class MainWindow : Window
         _saveButton.Padding = new Thickness(12, 6);
         _saveAsButton.Padding = new Thickness(12, 6);
         _validateButton.Padding = new Thickness(12, 6);
+        _workshopButton.Padding = new Thickness(12, 6);
         buttons.Children.Add(_newButton);
         buttons.Children.Add(_openButton);
         buttons.Children.Add(_settingsButton);
         buttons.Children.Add(_saveButton);
         buttons.Children.Add(_saveAsButton);
         buttons.Children.Add(_validateButton);
+        buttons.Children.Add(_workshopButton);
         Grid.SetColumn(buttons, 1);
         projectGrid.Children.Add(buttons);
         projectCard.Child = projectGrid;
@@ -294,6 +298,7 @@ public sealed class MainWindow : Window
         _saveButton.Click += async (_, _) => await SaveAsync(saveAs: false);
         _saveAsButton.Click += async (_, _) => await SaveAsync(saveAs: true);
         _validateButton.Click += (_, _) => RunValidate();
+        _workshopButton.Click += async (_, _) => await OpenWorkshopAsync();
 
         _modsTabButton.Click += (_, _) => { _leftTab = 0; RefreshLeft(); if (_selectedDraftId != null && _draft?.FindEntry(_selectedDraftId) is { } entry) ShowDraftEntry(entry); };
         _contentTabButton.Click += (_, _) => { _leftTab = 1; RefreshLeft(); if (_catalog == null) SetStatus("Scan the game first to browse its content."); };
@@ -735,6 +740,29 @@ public sealed class MainWindow : Window
     }
 
     private static string FirstLine(string text) => text.Split(new[] { '\n', '\r' }, StringSplitOptions.RemoveEmptyEntries).FirstOrDefault()?.Trim() ?? text;
+
+    private async Task OpenWorkshopAsync()
+    {
+        try
+        {
+            var window = new WorkshopWindow(_catalog, _install, _draft, draft => _draft = draft);
+            await window.ShowDialog(this);
+        }
+        catch (Exception ex)
+        {
+            SetStatus("Could not open the 3D Workshop: " + ex.Message, true);
+            return;
+        }
+        _selectedDraftId = null;
+        _selectedCatalogId = null;
+        _leftTab = 0;
+        RefreshModHeader();
+        RefreshLeft();
+        RefreshDraftIssues();
+        if (_draft != null && _draft.Entries.Count > 0) SelectDraftEntry(_draft.Entries[_draft.Entries.Count - 1]);
+        else ShowWelcome();
+        SetStatus(_draft == null ? "3D Workshop closed." : $"3D Workshop closed. Mod '{_draft.Manifest.Name}' has {_draft.Entries.Count} entries.");
+    }
 
     private void RunValidate()
     {

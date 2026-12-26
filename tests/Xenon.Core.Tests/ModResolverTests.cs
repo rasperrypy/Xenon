@@ -163,6 +163,29 @@ public class ModResolverTests
     }
 
     [Fact]
+    public void Resolve_Rejected_Mod_Does_Not_Block_Later_Mods_With_Its_Earlier_Keys()
+    {
+        var a = XenModDraft.CreateNew("com.owner.a", "A", "Owner", Catalog);
+        a.CloneAsNew(Catalog.Find(XenKinds.Aircraft, "CAS1")!, "SharedKey", "A Jet");
+        var b = XenModDraft.CreateNew("com.owner.b", "B", "Owner", Catalog);
+        b.CloneAsNew(Catalog.Find(XenKinds.Aircraft, "CAS1")!, "EarlyKey", "B Early");
+        b.CloneAsNew(Catalog.Find(XenKinds.Aircraft, "CAS1")!, "SharedKey", "B Shared");
+        var c = XenModDraft.CreateNew("com.owner.c", "C", "Owner", Catalog);
+        c.CloneAsNew(Catalog.Find(XenKinds.Aircraft, "CAS1")!, "EarlyKey", "C Early");
+
+        var resolution = XenModResolver.Resolve(new[]
+        {
+            Candidate(a.BuildPackage(), "a.xen"),
+            Candidate(b.BuildPackage(), "b.xen"),
+            Candidate(c.BuildPackage(), "c.xen")
+        }, "0.35.4");
+
+        Assert.Equal(new[] { "com.owner.a", "com.owner.c" }, resolution.Enabled.Select(m => m.Id).OrderBy(x => x).ToArray());
+        Assert.Contains(resolution.Failed, f => f.Id == "com.owner.b" && f.Reason.Contains("SharedKey"));
+        Assert.Equal(2, resolution.NewEntryCount);
+    }
+
+    [Fact]
     public void Signature_Is_Order_And_Case_Independent_Where_Intended()
     {
         var parts = new[]

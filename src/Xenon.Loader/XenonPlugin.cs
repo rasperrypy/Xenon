@@ -118,16 +118,4 @@ public sealed class XenonPlugin : BaseUnityPlugin
             Logger.LogInfo("[Xenon] No enabled .xen mods. Vanilla version string is unchanged. Use the Xenon menu (F8) to enable mods.");
     }
 
-    internal void RefreshResolution()
-    {
-        try
-        {
-            var previous = Resolution;
-            var info = Store.List();
-            // The running game has already applied the startup set. This refresh only updates the menu's summary text.
-            Active = this;
-            if (info.Count == 0 && previous.Enabled.Count == 0) return;
-        }
-        catch { /* menu only */ }
-    }
 }

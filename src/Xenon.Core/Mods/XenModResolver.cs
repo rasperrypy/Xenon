@@ -142,16 +142,19 @@ public static class XenModResolver
         foreach (var mod in accepted.OrderBy(m => m.Id, StringComparer.OrdinalIgnoreCase))
         {
             string? conflict = null;
+            var modKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var modEntryIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (var entry in mod.Package.Entries)
             {
                 // Overrides of the same vanilla entry may stack across mods; new entries must be unique.
                 if (!entry.IsNew) continue;
-                if (!newKeys.Add(entry.Kind + "|" + entry.Key))
+                var gameKey = entry.Kind + "|" + entry.Key;
+                if (newKeys.Contains(gameKey) || !modKeys.Add(gameKey))
                 {
                     conflict = $"New {entry.Kind} key '{entry.Key}' is already provided by another mod.";
                     break;
                 }
-                if (!entryIds.Add(entry.Id))
+                if (entryIds.Contains(entry.Id) || !modEntryIds.Add(entry.Id))
                 {
                     conflict = $"Entry id '{entry.Id}' is already provided by another mod.";
                     break;
@@ -159,10 +162,12 @@ public static class XenModResolver
             }
             if (conflict != null)
             {
+                // Do not keep keys from a rejected mod: later mods may still use them.
                 resolution.Failed.Add(new XenFailedMod { FileName = mod.Candidate.FileName, Id = mod.Id, Reason = conflict });
-                // Remove ids this rejected mod contributed on the failed entry only; acceptable for the rare conflict case.
                 continue;
             }
+            foreach (var key in modKeys) newKeys.Add(key);
+            foreach (var id in modEntryIds) entryIds.Add(id);
             clean.Add(mod);
         }
 

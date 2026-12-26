@@ -517,7 +517,11 @@ public sealed class RealGameScanner : IGameScanner
         if (typeName.StartsWith("PPtr", StringComparison.OrdinalIgnoreCase) || typeName.IndexOf("ManagedReference", StringComparison.OrdinalIgnoreCase) >= 0) return;
         if (string.Equals(typeName, "Array", StringComparison.Ordinal) || string.Equals(typeName, "vector", StringComparison.OrdinalIgnoreCase)) return;
         var value = field.Value;
-        if ((string.Equals(typeName, "bool", StringComparison.OrdinalIgnoreCase) || (BoolFieldNames.Contains(name) && value != null && value.ValueType != AssetValueType.String)) && field.Children.Count == 0)
+        // MonoCecil reports some bools as UInt8, so known bool names are read as booleans only when the value is an integer type.
+        // TypeIdentity.missile/radar/strategic are floats with the same names and must stay floats (for example 1.0, not false).
+        var knownBool = BoolFieldNames.Contains(name) && value != null &&
+                        value.ValueType != AssetValueType.String && value.ValueType != AssetValueType.Float && value.ValueType != AssetValueType.Double;
+        if ((string.Equals(typeName, "bool", StringComparison.OrdinalIgnoreCase) || knownBool) && field.Children.Count == 0)
         {
             values[prefix] = XenValue.From(ReadBoolValue(field));
             return;

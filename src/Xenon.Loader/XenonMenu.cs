@@ -185,6 +185,8 @@ internal sealed class XenonMenu : MonoBehaviour
                     var auto = entry.Integration?.AutoHardpoints ?? true;
                     GUILayout.Label($"Loadout placement: {(auto ? "auto (same hardpoints as base)" : "auto off")}{(hp > 0 ? $", {hp} explicit hardpoint target(s)" : "")}", _smallStyle);
                 }
+                var workshop = plugin.Applier.GetWorkshopSummary(mod, entry);
+                if (!string.IsNullOrEmpty(workshop)) GUILayout.Label("3D workshop: " + workshop, _smallStyle);
                 GUILayout.EndVertical();
             }
         }
@@ -203,6 +205,8 @@ internal sealed class XenonMenu : MonoBehaviour
         GUILayout.Space(6);
         GUILayout.Label("Applied at runtime", _titleStyle);
         GUILayout.Label($"Overrides applied: {plugin.Applier.AppliedOverrides} | map changes applied: {plugin.Applier.MapOverridesApplied} | new entries registered: {plugin.Applier.NewEntriesRegistered} | new maps: {plugin.Applier.MapsRegistered}", _smallStyle);
+        GUILayout.Label($"Workshop scenes applied: {plugin.Applier.WorkshopScenesApplied} | meshes replaced: {plugin.Applier.WorkshopMeshesReplaced} | parts added: {plugin.Applier.WorkshopPartsAdded} | materials recoloured: {plugin.Applier.WorkshopMaterialsRecolored}", _smallStyle);
+        GUILayout.Label($"Loadout mounts generated for new missiles: {plugin.Applier.GeneratedWeaponMounts} | projectile prefabs cloned: {plugin.Applier.ProjectilePrefabsCloned}", _smallStyle);
         GUILayout.Space(6);
         GUILayout.Label("Problems", _titleStyle);
         var problems = plugin.Applier.Problems.Concat(plugin.LoaderProblems).ToList();

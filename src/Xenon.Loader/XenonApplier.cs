@@ -7,6 +7,7 @@ using System.Text.Json;
 using BepInEx.Logging;
 using Xenon.Core.Mods;
 using Xenon.Core.Packages;
+using Xenon.Core.Workshop;
 
 namespace Xenon.Loader;
 
@@ -20,7 +21,10 @@ internal sealed class XenonApplier
     private readonly List<XenResolvedMod> _mods;
     private readonly HashSet<string> _registered = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, object> _newWeapons = new(StringComparer.OrdinalIgnoreCase);
+    private readonly List<(XenContentEntry SourceEntry, string NewKey, string BaseMountKey)> _generatedWeapons = new();
     private readonly List<(XenContentEntry Entry, object Clone)> _newAircraft = new();
+    private readonly Dictionary<string, WorkshopEntryAssets?> _workshopCache = new(StringComparer.OrdinalIgnoreCase);
+    private readonly HashSet<string> _workshopReported = new(StringComparer.OrdinalIgnoreCase);
     private readonly List<string> _problems = new();
     private readonly object _gate = new();
     private object? _lastEncyclopedia;
@@ -28,6 +32,12 @@ internal sealed class XenonApplier
     private int _appliedOverrides;
     private int _mapOverridesApplied;
     private int _mapsRegistered;
+    private int _workshopScenesApplied;
+    private int _workshopMeshesReplaced;
+    private int _workshopPartsAdded;
+    private int _workshopMaterialsRecolored;
+    private int _generatedWeaponMounts;
+    private int _projectilePrefabsCloned;
 
     public XenonApplier(ManualLogSource log, List<XenResolvedMod> mods)
     {
@@ -38,7 +48,13 @@ internal sealed class XenonApplier
     public int AppliedOverrides => _appliedOverrides;
     public int MapOverridesApplied => _mapOverridesApplied;
     public int MapsRegistered => _mapsRegistered;
-    public int NewEntriesRegistered => _registered.Count(k => !k.StartsWith("map|", StringComparison.OrdinalIgnoreCase)) + _mapsRegistered;
+    public int WorkshopScenesApplied => _workshopScenesApplied;
+    public int WorkshopMeshesReplaced => _workshopMeshesReplaced;
+    public int WorkshopPartsAdded => _workshopPartsAdded;
+    public int WorkshopMaterialsRecolored => _workshopMaterialsRecolored;
+    public int GeneratedWeaponMounts => _generatedWeaponMounts;
+    public int ProjectilePrefabsCloned => _projectilePrefabsCloned;
+    public int NewEntriesRegistered => _registered.Count(k => !k.StartsWith("map|", StringComparison.OrdinalIgnoreCase)) + _mapsRegistered - _generatedWeaponMounts;
     public IReadOnlyList<string> Problems { get { lock (_gate) return _problems.ToList(); } }
     public bool IsRegistered(string kind, string key) => _registered.Contains(kind + "|" + key);
 
@@ -92,10 +108,13 @@ internal sealed class XenonApplier
             }
         }
 
+        try { CreateMountsForNewMissiles(encyclopedia); }
+        catch (Exception ex) { Problem("Loadout generation for new missiles failed: " + ex.Message); }
+
         try { ApplyWeaponHardpoints(encyclopedia); }
         catch (Exception ex) { Problem("Weapon hardpoint integration failed: " + ex.Message); }
 
-        _log.LogInfo($"[Xenon] Encyclopedia ready: {_appliedOverrides} overrides applied, {NewEntriesRegistered} new entries registered.");
+        _log.LogInfo($"[Xenon] Encyclopedia ready: {_appliedOverrides} overrides applied, {NewEntriesRegistered} new entries registered, {_generatedWeaponMounts} loadout mounts generated for new missiles, {_workshopScenesApplied} workshop scenes applied (meshes {_workshopMeshesReplaced}, parts {_workshopPartsAdded}).");
     }
 
     private void ApplyUnitOrWeaponOverride(XenResolvedMod mod, XenContentEntry entry, object encyclopedia)
@@ -187,10 +206,16 @@ internal sealed class XenonApplier
         if (entry.Kind == XenKinds.Aircraft)
         {
             var baseParameters = XenonReflection.GetMember(baseDef, "aircraftParameters");
-            if (baseParameters is UnityEngine.Object baseParametersObject)
+            if (!(baseParameters is UnityEngine.Object baseParametersObject))
             {
-                var parametersClone = UnityEngine.Object.Instantiate(baseParametersObject);
-                XenonReflection.TrySetMember(clone, "aircraftParameters", parametersClone);
+                Problem($"{label}: base aircraft has no aircraftParameters; new aircraft was not registered.");
+                return;
+            }
+            var parametersClone = UnityEngine.Object.Instantiate(baseParametersObject);
+            if (parametersClone == null || !XenonReflection.TrySetMember(clone, "aircraftParameters", parametersClone))
+            {
+                Problem($"{label}: could not clone aircraftParameters; new aircraft was not registered.");
+                return;
             }
         }
 
@@ -203,6 +228,7 @@ internal sealed class XenonApplier
         }
 
         // Give the new entry its own prefab so the Unit.definition references and hardpoints stay separate from vanilla.
+        UnityEngine.GameObject? registeredPrefab = null;
         var basePrefab = XenonReflection.GetMember(baseDef, "unitPrefab");
         if (basePrefab is UnityEngine.Object basePrefabObject)
         {
@@ -211,21 +237,30 @@ internal sealed class XenonApplier
             {
                 try { prefabGo.name = "Xenon_" + entry.Key + "_Prefab"; } catch { /* cosmetic */ }
                 RebindDefinition(prefabGo, clone);
-                XenonReflection.TrySetMember(clone, "unitPrefab", prefabClone);
+                registeredPrefab = prefabGo;
+                if (!XenonReflection.TrySetMember(clone, "unitPrefab", prefabClone))
+                {
+                    Problem($"{label}: could not assign the cloned prefab; new {entry.Kind} was not registered.");
+                    return;
+                }
             }
             else
             {
-                Problem($"{label}: base unitPrefab is not a GameObject.");
+                Problem($"{label}: base unitPrefab is not a GameObject; new {entry.Kind} was not registered.");
+                return;
             }
         }
         else
         {
-            Problem($"{label}: base entry has no unitPrefab.");
+            Problem($"{label}: base entry has no unitPrefab; new {entry.Kind} was not registered.");
+            return;
         }
 
+        if (!RegistrationContainersReady(encyclopedia, listName, "Lookup", label, entry.Kind)) return;
+
         AddToList(encyclopedia, listName, clone);
-        AddToStaticLookup(encyclopedia, "Lookup", entry.Key, clone);
-        AddToIndexLookup(encyclopedia, clone);
+        if (!AddToStaticLookup(encyclopedia, "Lookup", entry.Key, clone, label)) return;
+        AddToIndexLookup(encyclopedia, clone, label);
         XenonReflection.InvokeMember(clone, "CacheMass");
 
         if (entry.Kind == XenKinds.Aircraft)
@@ -234,6 +269,7 @@ internal sealed class XenonApplier
         }
         _registered.Add(entry.Kind + "|" + entry.Key);
         _log.LogInfo($"[Xenon] Registered new {entry.Kind} '{entry.Key}' ({entry.Name}){(ok ? "" : " with some skipped values")}.");
+        TryApplyWorkshopScene(mod, entry, registeredPrefab, label);
     }
 
     private void RebindDefinition(UnityEngine.GameObject prefab, object definition)
@@ -255,6 +291,26 @@ internal sealed class XenonApplier
         }
     }
 
+    /// <summary>Rebinds MissileLauncher-style `missile` fields on a cloned mount prefab to a new MissileDefinition clone.</summary>
+    private void RebindMissileReferences(UnityEngine.GameObject prefab, object missileDefinition)
+    {
+        try
+        {
+            foreach (var component in prefab.GetComponentsInChildren<UnityEngine.MonoBehaviour>(true))
+            {
+                if (component == null) continue;
+                var field = XenonReflection.FindField(component.GetType(), "missile");
+                if (field == null) continue;
+                if (!field.FieldType.IsInstanceOfType(missileDefinition)) continue;
+                try { field.SetValue(component, missileDefinition); } catch { /* keep the base reference */ }
+            }
+        }
+        catch (Exception ex)
+        {
+            Problem("Could not rebind MissileLauncher.missile references: " + ex.Message);
+        }
+    }
+
     private void RegisterNewWeapon(XenResolvedMod mod, XenContentEntry entry, object encyclopedia)
     {
         var label = mod.Id + "/" + entry.Id;
@@ -266,51 +322,65 @@ internal sealed class XenonApplier
         if (clone == null) { Problem($"{label}: Instantiate returned null."); return; }
         try { clone.name = "Xenon_" + entry.Key; } catch { /* cosmetic */ }
 
-        object? infoClone = null;
         var baseInfo = XenonReflection.GetMember(baseMount, "info");
-        if (baseInfo is UnityEngine.Object baseInfoObject)
+        if (!(baseInfo is UnityEngine.Object baseInfoObject))
         {
-            infoClone = UnityEngine.Object.Instantiate(baseInfoObject);
-            XenonReflection.TrySetMember(clone, "info", infoClone);
+            Problem($"{label}: base weapon has no WeaponInfo; new weapon was not registered.");
+            return;
         }
-        else
+        var infoClone = UnityEngine.Object.Instantiate(baseInfoObject);
+        if (infoClone == null || !XenonReflection.TrySetMember(clone, "info", infoClone))
         {
-            Problem($"{label}: base weapon has no WeaponInfo.");
+            Problem($"{label}: could not clone WeaponInfo; new weapon was not registered.");
+            return;
         }
 
         // Hardpoint.SpawnMount instantiates WeaponMount.prefab and groups stations by the Weapon.info on that prefab,
         // so a new weapon needs its own prefab whose Weapon/Gun info points at the cloned WeaponInfo.
         var basePrefab = XenonReflection.GetMember(baseMount, "prefab");
-        if (basePrefab is UnityEngine.Object basePrefabObject)
+        if (!(basePrefab is UnityEngine.Object basePrefabObject))
         {
-            var prefabClone = UnityEngine.Object.Instantiate(basePrefabObject);
-            if (prefabClone is UnityEngine.GameObject prefabGo)
-            {
-                try { prefabGo.name = "Xenon_" + entry.Key + "_Prefab"; } catch { /* cosmetic */ }
-                if (infoClone != null) RebindInfo(prefabGo, infoClone);
-                XenonReflection.TrySetMember(clone, "prefab", prefabClone);
-            }
-            else
-            {
-                Problem($"{label}: base weapon prefab is not a GameObject.");
-            }
+            Problem($"{label}: base weapon has no prefab; new weapon was not registered.");
+            return;
         }
-        else
+        var prefabClone = UnityEngine.Object.Instantiate(basePrefabObject);
+        if (!(prefabClone is UnityEngine.GameObject prefabGo))
         {
-            Problem($"{label}: base weapon has no prefab.");
+            Problem($"{label}: base weapon prefab is not a GameObject; new weapon was not registered.");
+            return;
+        }
+        try { prefabGo.name = "Xenon_" + entry.Key + "_Prefab"; } catch { /* cosmetic */ }
+        RebindInfo(prefabGo, infoClone);
+        if (!XenonReflection.TrySetMember(clone, "prefab", prefabClone))
+        {
+            Problem($"{label}: could not assign the cloned weapon prefab; new weapon was not registered.");
+            return;
         }
 
         var ok = ApplyValues(clone, "mount.", entry.Values, label);
         var info = XenonReflection.GetMember(clone, "info");
-        if (info == null) Problem($"{label}: cloned WeaponInfo is null.");
-        else ok &= ApplyValues(info, "weapon.", entry.Values, label);
+        if (info == null) { Problem($"{label}: cloned WeaponInfo is null; new weapon was not registered."); return; }
+        ok &= ApplyValues(info, "weapon.", entry.Values, label);
+
+        // Ordnance mounts carry a projectile prefab with a Missile component. Clone that prefab too, point it at the
+        // cloned WeaponInfo and at a matching new MissileDefinition clone when the same mod provides one.
+        TryLinkProjectilePrefab(encyclopedia, mod, entry, baseInfo, info, prefabGo, label);
+
+        // Gun ammo is read from the Gun component, not from mount.ammo. Mirror an explicit mount.ammo change.
+        TryApplyGunAmmo(baseMount, info, prefabGo, baseInfo, entry, label);
+
+        // WeaponMount.Initialize recomputes ammo, mountName and info from the prefab; call it only on the clone.
+        TryInitializeMount(clone, label);
+
+        if (!RegistrationContainersReady(encyclopedia, "weaponMounts", "WeaponLookup", label, XenKinds.Weapon)) return;
 
         AddToList(encyclopedia, "weaponMounts", clone);
-        AddToStaticLookup(encyclopedia, "WeaponLookup", entry.Key, clone);
-        AddToIndexLookup(encyclopedia, clone);
+        if (!AddToStaticLookup(encyclopedia, "WeaponLookup", entry.Key, clone, label)) return;
+        AddToIndexLookup(encyclopedia, clone, label);
         lock (_gate) _newWeapons[entry.Key] = clone;
         _registered.Add(XenKinds.Weapon + "|" + entry.Key);
         _log.LogInfo($"[Xenon] Registered new weapon '{entry.Key}' ({entry.Name}){(ok ? "" : " with some skipped values")}.");
+        TryApplyWorkshopScene(mod, entry, prefabGo, label);
     }
 
     private void RebindInfo(UnityEngine.GameObject prefab, object info)
@@ -331,6 +401,192 @@ internal sealed class XenonApplier
         }
     }
 
+    private static UnityEngine.Component? FindDefinitionCarrier(UnityEngine.GameObject prefab, out FieldInfo? definitionField, out object? definition)
+    {
+        definitionField = null;
+        definition = null;
+        if (prefab == null) return null;
+        try
+        {
+            foreach (var component in prefab.GetComponentsInChildren<UnityEngine.MonoBehaviour>(true))
+            {
+                if (component == null) continue;
+                var field = XenonReflection.FindField(component.GetType(), "definition");
+                if (field == null) continue;
+                var value = field.GetValue(component);
+                if (value == null) continue;
+                definitionField = field;
+                definition = value;
+                return component;
+            }
+        }
+        catch { /* treat as no definition carrier */ }
+        return null;
+    }
+
+    private object? FindMatchingNewMissile(object encyclopedia, XenResolvedMod mod, string baseMissileKey, out string newKey)
+    {
+        newKey = string.Empty;
+        if (string.IsNullOrWhiteSpace(baseMissileKey)) return null;
+        var candidates = AllEntries()
+            .Where(x => x.Entry.Kind == XenKinds.Missile && x.Entry.IsNew &&
+                        string.Equals(x.Entry.BasedOn, baseMissileKey, StringComparison.OrdinalIgnoreCase))
+            .ToList();
+        for (var pass = 0; pass < 2; pass++)
+        {
+            foreach (var (candidateMod, candidateEntry) in candidates)
+            {
+                var sameMod = ReferenceEquals(candidateMod, mod);
+                if ((pass == 0) != sameMod) continue;
+                if (!IsRegistered(XenKinds.Missile, candidateEntry.Key)) continue;
+                var definition = FindByKey(encyclopedia, "missiles", candidateEntry.Key);
+                if (definition == null) continue;
+                newKey = candidateEntry.Key;
+                return definition;
+            }
+        }
+        return null;
+    }
+
+    private void TryLinkProjectilePrefab(object encyclopedia, XenResolvedMod mod, XenContentEntry entry, object? baseInfo, object? infoClone, UnityEngine.GameObject mountPrefabGo, string label)
+    {
+        if (baseInfo == null || infoClone == null) return;
+        try
+        {
+            var baseProjectile = XenonReflection.GetMember(baseInfo, "weaponPrefab") as UnityEngine.GameObject;
+            if (baseProjectile == null) return;
+            var carrier = FindDefinitionCarrier(baseProjectile, out _, out var baseDefinition);
+            if (carrier == null || baseDefinition == null) return; // gun-type mount: no projectile definition
+
+            var projectileClone = UnityEngine.Object.Instantiate((UnityEngine.Object)baseProjectile);
+            if (!(projectileClone is UnityEngine.GameObject projectileGo))
+            {
+                Problem($"{label}: cloned projectile prefab is not a GameObject; base projectile is kept.");
+                return;
+            }
+            try { projectileGo.name = "Xenon_" + entry.Key + "_Projectile"; } catch { /* cosmetic */ }
+            RebindInfo(projectileGo, infoClone);
+
+            var baseDefKey = XenonReflection.StringMember(baseDefinition, "jsonKey");
+            var newMissile = FindMatchingNewMissile(encyclopedia, mod, baseDefKey, out var newKey);
+            if (newMissile != null)
+            {
+                RebindDefinition(projectileGo, newMissile);
+                RebindMissileReferences(mountPrefabGo, newMissile);
+            }
+
+            if (!XenonReflection.TrySetMember(infoClone, "weaponPrefab", projectileClone))
+            {
+                Problem($"{label}: could not point WeaponInfo.weaponPrefab at the cloned projectile prefab; base projectile is kept.");
+                return;
+            }
+
+            lock (_gate) _projectilePrefabsCloned++;
+            if (newMissile != null)
+                _log.LogInfo($"[Xenon] {label}: cloned projectile prefab '{baseProjectile.name}' and linked it to new missile definition '{newKey}' (base '{baseDefKey}'). Missile blastYield/pierceDamage are kept from the base prefab.");
+            else
+                _log.LogInfo($"[Xenon] {label}: cloned projectile prefab '{baseProjectile.name}' with the cloned WeaponInfo; it keeps the base missile definition '{baseDefKey}' because no new missile entry matches that base.");
+        }
+        catch (Exception ex)
+        {
+            Problem($"{label}: could not clone/link projectile prefab: {ex.Message}");
+        }
+    }
+
+    private void TryApplyGunAmmo(object baseMount, object? info, UnityEngine.GameObject prefabGo, object? baseInfo, XenContentEntry entry, string label)
+    {
+        if (entry.Values == null || !entry.Values.TryGetValue("mount.ammo", out var ammoValue)) return;
+        if (!TryInt(ammoValue, out var targetAmmo) || targetAmmo <= 0) return;
+        var isGun = (info != null && XenonReflection.GetMember(info, "gun") is bool gun && gun) ||
+                    (baseInfo != null && XenonReflection.GetMember(baseInfo, "gun") is bool baseGun && baseGun);
+        if (!isGun) return;
+        var baseAmmo = GetInt(XenonReflection.GetMember(baseMount, "ammo"));
+        if (targetAmmo == baseAmmo) return;
+        try
+        {
+            var components = prefabGo.GetComponentsInChildren<UnityEngine.MonoBehaviour>(true)
+                .Where(c => c != null && XenonReflection.FindField(c.GetType(), "magazineCapacity") != null && XenonReflection.FindField(c.GetType(), "magazines") != null)
+                .ToList();
+            if (components.Count == 0)
+            {
+                Problem($"{label}: mount.ammo is {targetAmmo} but the cloned gun prefab has no Gun component with magazineCapacity/magazines; gun ammo was not changed.");
+                return;
+            }
+            foreach (var gunComponent in components)
+            {
+                var capacity = GetInt(XenonReflection.GetMember(gunComponent, "magazineCapacity"));
+                if (capacity <= 0)
+                {
+                    capacity = targetAmmo;
+                    if (!XenonReflection.TrySetMember(gunComponent, "magazineCapacity", capacity))
+                        Problem($"{label}: could not set Gun.magazineCapacity.");
+                }
+                var magazines = Math.Max(1, (targetAmmo + capacity - 1) / capacity);
+                if (!XenonReflection.TrySetMember(gunComponent, "magazines", magazines))
+                {
+                    Problem($"{label}: could not set Gun.magazines for mount.ammo {targetAmmo}.");
+                    continue;
+                }
+                var maxMagazines = GetInt(XenonReflection.GetMember(gunComponent, "maxMagazines"));
+                if (maxMagazines < magazines) XenonReflection.TrySetMember(gunComponent, "maxMagazines", magazines);
+            }
+            _log.LogInfo($"[Xenon] {label}: mirrored mount.ammo {targetAmmo} (base {baseAmmo}) into Gun magazine fields on {components.Count} component(s).");
+        }
+        catch (Exception ex)
+        {
+            Problem($"{label}: could not update Gun ammo fields: {ex.Message}");
+        }
+    }
+
+    private void TryInitializeMount(object mount, string label)
+    {
+        try
+        {
+            var method = mount.GetType().GetMethods(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)
+                .FirstOrDefault(m => string.Equals(m.Name, "Initialize", StringComparison.OrdinalIgnoreCase) && m.GetParameters().Length == 0);
+            if (method == null) return;
+            method.Invoke(mount, null);
+            _log.LogInfo($"[Xenon] {label}: called Initialize() on the cloned mount.");
+        }
+        catch (Exception ex)
+        {
+            var inner = ex is TargetInvocationException tie && tie.InnerException != null ? tie.InnerException : ex;
+            Problem($"{label}: cloned mount Initialize() failed; cloned fields are kept: {inner.Message}");
+        }
+    }
+
+    private static bool TryInt(JsonElement value, out int result)
+    {
+        result = 0;
+        try
+        {
+            if (value.ValueKind == JsonValueKind.Number)
+            {
+                if (value.TryGetInt32(out result)) return true;
+                result = (int)Math.Round(value.GetDouble());
+                return true;
+            }
+            if (value.ValueKind == JsonValueKind.String)
+                return int.TryParse(value.GetString(), System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out result);
+        }
+        catch { /* not a number */ }
+        return false;
+    }
+
+    private static int GetInt(object? value)
+    {
+        if (value == null) return 0;
+        try
+        {
+            if (value is int i) return i;
+            if (value is float f) return (int)Math.Round(f);
+            if (value is double d) return (int)Math.Round(d);
+            if (value is long l) return (int)l;
+            return Convert.ToInt32(value, System.Globalization.CultureInfo.InvariantCulture);
+        }
+        catch { return 0; }
+    }
+
     private void AddToList(object encyclopedia, string listName, object item)
     {
         var list = XenonReflection.GetMember(encyclopedia, listName);
@@ -338,76 +594,316 @@ internal sealed class XenonApplier
         Problem($"Encyclopedia list '{listName}' is missing or not a list.");
     }
 
-    private static void AddToStaticLookup(object encyclopedia, string lookupName, string key, object item)
+    private bool RegistrationContainersReady(object encyclopedia, string listName, string lookupName, string label, string kind)
+    {
+        var ok = true;
+        if (!(XenonReflection.GetMember(encyclopedia, listName) is IList))
+        {
+            Problem($"{label}: Encyclopedia.{listName} is missing; new {kind} was not registered.");
+            ok = false;
+        }
+        if (XenonReflection.GetStaticMember(encyclopedia.GetType(), lookupName) == null)
+        {
+            Problem($"{label}: Encyclopedia.{lookupName} is missing; new {kind} was not registered.");
+            ok = false;
+        }
+        if (!(XenonReflection.GetMember(encyclopedia, "IndexLookup") is IList))
+        {
+            Problem($"{label}: Encyclopedia.IndexLookup is missing; new {kind} was not registered.");
+            ok = false;
+        }
+        return ok;
+    }
+
+    private bool AddToStaticLookup(object encyclopedia, string lookupName, string key, object item, string label)
     {
         var lookup = XenonReflection.GetStaticMember(encyclopedia.GetType(), lookupName);
-        if (lookup == null) return;
-        var indexer = lookup.GetType().GetProperty("Item");
-        if (indexer != null && indexer.CanWrite) indexer.SetValue(lookup, item, new object[] { key });
-        else
+        if (lookup == null) { Problem($"{label}: Encyclopedia.{lookupName} is missing."); return false; }
+        try
         {
-            var add = lookup.GetType().GetMethod("Add", new[] { typeof(string), item.GetType().BaseType ?? item.GetType() });
-            add?.Invoke(lookup, new[] { key, item });
+            var indexer = lookup.GetType().GetProperty("Item");
+            if (indexer != null && indexer.CanWrite && indexer.PropertyType.IsInstanceOfType(item))
+            {
+                indexer.SetValue(lookup, item, new object[] { key });
+                return true;
+            }
+            var add = lookup.GetType().GetMethods().FirstOrDefault(m =>
+            {
+                if (m.Name != "Add") return false;
+                var parameters = m.GetParameters();
+                return parameters.Length == 2 && parameters[0].ParameterType == typeof(string) && parameters[1].ParameterType.IsInstanceOfType(item);
+            });
+            if (add == null) { Problem($"{label}: no usable Add method on Encyclopedia.{lookupName}."); return false; }
+            add.Invoke(lookup, new[] { key, item });
+            return true;
+        }
+        catch (Exception ex)
+        {
+            Problem($"{label}: could not add to Encyclopedia.{lookupName}: {ex.Message}");
+            return false;
         }
     }
 
-    private static void AddToIndexLookup(object encyclopedia, object item)
+    private void AddToIndexLookup(object encyclopedia, object item, string label)
     {
         var indexList = XenonReflection.GetMember(encyclopedia, "IndexLookup") as IList;
-        if (indexList == null) return;
+        if (indexList == null) { Problem($"{label}: Encyclopedia.IndexLookup is missing."); return; }
         try
         {
             var interfaceType = XenonReflection.Type("INetworkDefinition");
             var property = interfaceType?.GetProperty("LookupIndex");
             if (property != null && property.CanWrite) property.SetValue(item, (int?)indexList.Count, null);
+            else Problem($"{label}: LookupIndex could not be set on {item.GetType().Name}.");
         }
-        catch { /* index is an optimization; keep going */ }
+        catch (Exception ex) { Problem($"{label}: LookupIndex was not set: {ex.Message}"); }
         indexList.Add(item);
+    }
+
+    private void CreateMountsForNewMissiles(object encyclopedia)
+    {
+        var newMissiles = AllEntries().Where(x => x.Entry.Kind == XenKinds.Missile && x.Entry.IsNew).ToList();
+        if (newMissiles.Count == 0) return;
+        if (!(XenonReflection.GetMember(encyclopedia, "weaponMounts") is IList))
+        {
+            Problem("Encyclopedia.weaponMounts is missing; loadout mounts for new missiles were not created.");
+            return;
+        }
+
+        // Snapshot the vanilla mounts that fire each projectile definition before any generated mount is added.
+        var byDefinition = new Dictionary<string, List<object>>(StringComparer.OrdinalIgnoreCase);
+        foreach (var mount in XenonReflection.Enumerate(XenonReflection.GetMember(encyclopedia, "weaponMounts")).ToList())
+        {
+            var definitionKey = GetMountProjectileDefinitionKey(mount);
+            if (string.IsNullOrEmpty(definitionKey)) continue;
+            if (!byDefinition.TryGetValue(definitionKey, out var list))
+            {
+                list = new List<object>();
+                byDefinition[definitionKey] = list;
+            }
+            list.Add(mount);
+        }
+
+        foreach (var (mod, entry) in newMissiles)
+        {
+            var label = mod.Id + "/" + entry.Id;
+            if (!IsRegistered(XenKinds.Missile, entry.Key)) continue;
+            var definitionClone = FindByKey(encyclopedia, "missiles", entry.Key);
+            if (definitionClone == null) continue;
+            if (!byDefinition.TryGetValue(entry.BasedOn, out var baseList) || baseList.Count == 0)
+            {
+                _log.LogInfo($"[Xenon] {label}: no vanilla weapon mount fires missile definition '{entry.BasedOn}'; no loadout mounts were generated.");
+                continue;
+            }
+
+            const int cap = 8;
+            var created = 0;
+            foreach (var baseMount in baseList)
+            {
+                if (created >= cap)
+                {
+                    Problem($"{label}: more than {cap} vanilla mounts fire '{entry.BasedOn}'; extra loadout mounts for new missile '{entry.Key}' were skipped.");
+                    break;
+                }
+                var baseKey = XenonReflection.StringMember(baseMount, "jsonKey");
+                if (string.IsNullOrEmpty(baseKey)) continue;
+                var newKey = MakeGeneratedWeaponKey(encyclopedia, entry.Key, baseKey);
+                var mountClone = TryCreateLinkedWeaponClone(encyclopedia, baseMount, newKey, definitionClone, label);
+                if (mountClone == null) continue;
+                lock (_gate)
+                {
+                    _newWeapons[newKey] = mountClone;
+                    _generatedWeapons.Add((entry, newKey, baseKey));
+                    _generatedWeaponMounts++;
+                }
+                _registered.Add(XenKinds.Weapon + "|" + newKey);
+                _log.LogInfo($"[Xenon] {label}: generated loadout mount '{newKey}' for new missile '{entry.Key}' from base mount '{baseKey}'.");
+                try
+                {
+                    var linkedInfo = XenonReflection.GetMember(mountClone, "info");
+                    var linkedProjectile = XenonReflection.GetMember(linkedInfo, "weaponPrefab") as UnityEngine.GameObject;
+                    if (linkedProjectile != null) TryApplyWorkshopScene(mod, entry, linkedProjectile, label + " (projectile)");
+                }
+                catch (Exception ex)
+                {
+                    Problem($"{label}: could not apply workshop scene to generated projectile prefab: {ex.Message}");
+                }
+                created++;
+            }
+        }
+    }
+
+    private static string GetMountProjectileDefinitionKey(object mount)
+    {
+        try
+        {
+            var info = XenonReflection.GetMember(mount, "info");
+            var projectile = XenonReflection.GetMember(info, "weaponPrefab") as UnityEngine.GameObject;
+            if (projectile == null) return string.Empty;
+            var carrier = FindDefinitionCarrier(projectile, out _, out var definition);
+            if (carrier == null || definition == null) return string.Empty;
+            return XenonReflection.StringMember(definition, "jsonKey");
+        }
+        catch { return string.Empty; }
+    }
+
+    /// <summary>
+    /// Builds a complete clone chain for a new missile definition: WeaponMount, WeaponInfo, mount prefab and
+    /// projectile prefab, linked to the new MissileDefinition. Registers the clone in the encyclopedia lookups.
+    /// </summary>
+    private object? TryCreateLinkedWeaponClone(object encyclopedia, object baseMount, string newKey, object definitionClone, string label)
+    {
+        var baseKey = XenonReflection.StringMember(baseMount, "jsonKey");
+        try
+        {
+            var baseInfo = XenonReflection.GetMember(baseMount, "info");
+            if (!(baseInfo is UnityEngine.Object baseInfoObject))
+            {
+                Problem($"{label}: base mount '{baseKey}' has no WeaponInfo; generated loadout mount '{newKey}' was skipped.");
+                return null;
+            }
+            var basePrefab = XenonReflection.GetMember(baseMount, "prefab");
+            if (!(basePrefab is UnityEngine.Object basePrefabObject))
+            {
+                Problem($"{label}: base mount '{baseKey}' has no prefab; generated loadout mount '{newKey}' was skipped.");
+                return null;
+            }
+            var baseProjectile = XenonReflection.GetMember(baseInfo, "weaponPrefab") as UnityEngine.GameObject;
+            if (baseProjectile == null)
+            {
+                Problem($"{label}: base mount '{baseKey}' has no projectile prefab; generated loadout mount '{newKey}' was skipped.");
+                return null;
+            }
+            var baseDefinition = FindDefinitionCarrier(baseProjectile, out _, out var oldDefinition) == null ? null : oldDefinition;
+            if (baseDefinition == null)
+            {
+                Problem($"{label}: base projectile prefab for mount '{baseKey}' has no Missile definition component; generated loadout mount '{newKey}' was skipped.");
+                return null;
+            }
+
+            var mountClone = UnityEngine.Object.Instantiate((UnityEngine.Object)baseMount);
+            var infoClone = UnityEngine.Object.Instantiate(baseInfoObject);
+            var mountPrefabClone = UnityEngine.Object.Instantiate(basePrefabObject);
+            var projectileClone = UnityEngine.Object.Instantiate((UnityEngine.Object)baseProjectile);
+            if (mountClone == null || infoClone == null || !(mountPrefabClone is UnityEngine.GameObject mountPrefabGo) || !(projectileClone is UnityEngine.GameObject projectileGo))
+            {
+                Problem($"{label}: could not clone the mount chain for generated mount '{newKey}'.");
+                return null;
+            }
+            try
+            {
+                mountClone.name = "Xenon_" + newKey;
+                mountPrefabGo.name = "Xenon_" + newKey + "_Prefab";
+                projectileGo.name = "Xenon_" + newKey + "_Projectile";
+            }
+            catch { /* cosmetic */ }
+
+            RebindDefinition(projectileGo, definitionClone);
+            RebindMissileReferences(mountPrefabGo, definitionClone);
+            RebindInfo(projectileGo, infoClone);
+            RebindInfo(mountPrefabGo, infoClone);
+            if (!XenonReflection.TrySetMember(infoClone, "weaponPrefab", projectileClone) ||
+                !XenonReflection.TrySetMember(mountClone, "info", infoClone) ||
+                !XenonReflection.TrySetMember(mountClone, "prefab", mountPrefabClone))
+            {
+                Problem($"{label}: could not wire the cloned info/prefab for generated mount '{newKey}'.");
+                return null;
+            }
+            if (!XenonReflection.TrySetMember(mountClone, "jsonKey", newKey))
+            {
+                Problem($"{label}: could not set jsonKey on generated mount '{newKey}'.");
+                return null;
+            }
+
+            TryInitializeMount(mountClone, label);
+            XenonReflection.TrySetMember(mountClone, "jsonKey", newKey);
+
+            if (!RegistrationContainersReady(encyclopedia, "weaponMounts", "WeaponLookup", label, XenKinds.Weapon)) return null;
+            AddToList(encyclopedia, "weaponMounts", mountClone);
+            if (!AddToStaticLookup(encyclopedia, "WeaponLookup", newKey, mountClone, label)) return null;
+            AddToIndexLookup(encyclopedia, mountClone, label);
+            lock (_gate) _projectilePrefabsCloned++;
+            return mountClone;
+        }
+        catch (Exception ex)
+        {
+            Problem($"{label}: generated loadout mount '{newKey}' failed: {ex.Message}");
+            return null;
+        }
+    }
+
+    private string MakeGeneratedWeaponKey(object encyclopedia, string missileKey, string baseMountKey)
+    {
+        var clean = new string((baseMountKey ?? string.Empty).Select(c => char.IsLetterOrDigit(c) || c == '_' || c == '-' || c == '.' ? c : '_').ToArray());
+        if (clean.Length == 0) clean = "mount";
+        var stem = missileKey + "_" + clean;
+        if (stem.Length > 56) stem = stem.Substring(0, 56);
+        var candidate = stem;
+        var n = 2;
+        while (FindByKey(encyclopedia, "weaponMounts", candidate) != null || _registered.Contains(XenKinds.Weapon + "|" + candidate))
+        {
+            var suffix = "_" + n++;
+            var cut = stem.Length + suffix.Length > 64 ? 64 - suffix.Length : stem.Length;
+            candidate = stem.Substring(0, cut) + suffix;
+        }
+        return candidate;
     }
 
     private void ApplyWeaponHardpoints(object encyclopedia)
     {
         var aircraft = XenonReflection.Enumerate(XenonReflection.GetMember(encyclopedia, "aircraft")).ToList();
+        var placements = new List<(string Label, object Mount, object? BaseMount, XenIntegration Integration)>();
         foreach (var (mod, entry) in AllEntries().Where(x => x.Entry.Kind == XenKinds.Weapon && x.Entry.IsNew).ToList())
         {
             object? mount;
             lock (_gate) _newWeapons.TryGetValue(entry.Key, out mount);
             if (mount == null) continue;
-            var label = mod.Id + "/" + entry.Id;
-            var baseMount = FindByKey(encyclopedia, "weaponMounts", entry.BasedOn);
-            var integration = entry.Integration ?? new XenIntegration();
+            placements.Add((mod.Id + "/" + entry.Id, mount, FindByKey(encyclopedia, "weaponMounts", entry.BasedOn), entry.Integration ?? new XenIntegration()));
+        }
+        List<(XenContentEntry SourceEntry, string NewKey, string BaseMountKey)> generated;
+        lock (_gate) generated = _generatedWeapons.ToList();
+        foreach (var link in generated)
+        {
+            object? mount;
+            lock (_gate) _newWeapons.TryGetValue(link.NewKey, out mount);
+            if (mount == null) continue;
+            placements.Add((link.SourceEntry.Id + "->" + link.NewKey, mount, FindByKey(encyclopedia, "weaponMounts", link.BaseMountKey), link.SourceEntry.Integration ?? new XenIntegration()));
+        }
+        foreach (var placement in placements)
+            PlaceWeaponOnHardpoints(aircraft, placement.Label, placement.Mount, placement.BaseMount, placement.Integration);
+    }
 
-            if (integration.AutoHardpoints && baseMount != null)
+    private void PlaceWeaponOnHardpoints(List<object> aircraft, string label, object mount, object? baseMount, XenIntegration integration)
+    {
+        if (integration.AutoHardpoints && baseMount != null)
+        {
+            foreach (var aircraftDef in aircraft)
             {
-                foreach (var aircraftDef in aircraft)
-                {
-                    var weaponManager = FindWeaponManager(aircraftDef);
-                    if (weaponManager == null) continue;
-                    var sets = XenonReflection.GetMember(weaponManager, "hardpointSets");
-                    foreach (var set in XenonReflection.Enumerate(sets))
-                    {
-                        var options = XenonReflection.GetMember(set, "weaponOptions") as IList;
-                        if (options == null) continue;
-                        if (!ContainsReference(options, baseMount)) continue;
-                        if (!ContainsReference(options, mount)) options.Add(mount);
-                    }
-                }
-            }
-
-            foreach (var target in integration.Hardpoints ?? new List<XenHardpointTarget>())
-            {
-                var aircraftDef = aircraft.FirstOrDefault(a => string.Equals(XenonReflection.StringMember(a, "jsonKey"), target.Aircraft, StringComparison.OrdinalIgnoreCase));
-                if (aircraftDef == null) { Problem($"{label}: hardpoint target aircraft '{target.Aircraft}' was not found."); continue; }
                 var weaponManager = FindWeaponManager(aircraftDef);
-                if (weaponManager == null) { Problem($"{label}: aircraft '{target.Aircraft}' has no WeaponManager."); continue; }
-                var sets = XenonReflection.Enumerate(XenonReflection.GetMember(weaponManager, "hardpointSets")).ToList();
-                foreach (var index in target.Indices)
+                if (weaponManager == null) continue;
+                var sets = XenonReflection.GetMember(weaponManager, "hardpointSets");
+                foreach (var set in XenonReflection.Enumerate(sets))
                 {
-                    if (index < 0 || index >= sets.Count) { Problem($"{label}: hardpoint index {index} is out of range on '{target.Aircraft}' ({sets.Count} hardpoints)."); continue; }
-                    var options = XenonReflection.GetMember(sets[index], "weaponOptions") as IList;
-                    if (options == null) { Problem($"{label}: hardpoint {index} on '{target.Aircraft}' has no weaponOptions list."); continue; }
+                    var options = XenonReflection.GetMember(set, "weaponOptions") as IList;
+                    if (options == null) continue;
+                    if (!ContainsReference(options, baseMount)) continue;
                     if (!ContainsReference(options, mount)) options.Add(mount);
                 }
+            }
+        }
+
+        foreach (var target in integration.Hardpoints ?? new List<XenHardpointTarget>())
+        {
+            var aircraftDef = aircraft.FirstOrDefault(a => string.Equals(XenonReflection.StringMember(a, "jsonKey"), target.Aircraft, StringComparison.OrdinalIgnoreCase));
+            if (aircraftDef == null) { Problem($"{label}: hardpoint target aircraft '{target.Aircraft}' was not found."); continue; }
+            var weaponManager = FindWeaponManager(aircraftDef);
+            if (weaponManager == null) { Problem($"{label}: aircraft '{target.Aircraft}' has no WeaponManager."); continue; }
+            var sets = XenonReflection.Enumerate(XenonReflection.GetMember(weaponManager, "hardpointSets")).ToList();
+            foreach (var index in target.Indices)
+            {
+                if (index < 0 || index >= sets.Count) { Problem($"{label}: hardpoint index {index} is out of range on '{target.Aircraft}' ({sets.Count} hardpoints)."); continue; }
+                var options = XenonReflection.GetMember(sets[index], "weaponOptions") as IList;
+                if (options == null) { Problem($"{label}: hardpoint {index} on '{target.Aircraft}' has no weaponOptions list."); continue; }
+                if (!ContainsReference(options, mount)) options.Add(mount);
             }
         }
     }
@@ -460,7 +956,11 @@ internal sealed class XenonApplier
                 var elementType = available.GetType().GetElementType() ?? current[0].GetType();
                 var replacement = Array.CreateInstance(elementType, current.Count);
                 for (var i = 0; i < current.Count; i++) replacement.SetValue(current[i], i);
-                XenonReflection.TrySetMember(hangar, "availableAircraft", replacement);
+                if (!XenonReflection.TrySetMember(hangar, "availableAircraft", replacement))
+                {
+                    Problem("Could not replace Hangar.availableAircraft.");
+                    return;
+                }
                 _log.LogInfo($"[Xenon] Added {current.Count - available.Length} new aircraft to a hangar.");
             }
             catch (Exception ex)
@@ -507,12 +1007,15 @@ internal sealed class XenonApplier
                 }
 
                 // New maps clone the base map's scene setup and add a new key. builtInMapCount stays at the vanilla count.
+                var pendingMaps = new List<(XenContentEntry Entry, bool ValuesOk)>();
                 foreach (var (mod, entry) in AllEntries().Where(x => x.Entry.Kind == XenKinds.Map && x.Entry.IsNew).ToList())
                 {
                     var label = mod.Id + "/" + entry.Id;
                     if (maps.Any(m => string.Equals(GetMapKey(m), entry.Key, StringComparison.OrdinalIgnoreCase)))
                     {
-                        _registered.Add("map|" + entry.Key);
+                        // A second OnEnable pass sees our own already registered map; anything else is a collision.
+                        if (!_registered.Contains("map|" + entry.Key))
+                            Problem($"{label}: a map with key '{entry.Key}' already exists.");
                         continue;
                     }
                     var baseDetails = maps.FirstOrDefault(m => MapMatches(m, entry.BasedOn));
@@ -521,24 +1024,64 @@ internal sealed class XenonApplier
                     if (clone == null) { Problem($"{label}: Instantiate returned null."); continue; }
                     try { clone.name = "Xenon_Map_" + entry.Key; } catch { /* cosmetic */ }
 
-                    var ok = SetMapKey(clone, entry.Key);
+                    if (!SetMapKey(clone, entry.Key))
+                    {
+                        Problem($"{label}: could not set MapDetails.JsonKey; new map '{entry.Key}' was not registered.");
+                        continue;
+                    }
+                    var ok = true;
                     foreach (var pair in entry.Values)
                     {
                         if (!pair.Key.StartsWith("map.", StringComparison.Ordinal) || pair.Key == "map.jsonKeyPath") continue;
                         if (!XenonReflection.TrySetPath(clone, pair.Key.Substring("map.".Length), pair.Value, out var error)) { ok = false; Problem($"{label}: {pair.Key}: {error}"); }
                     }
+
+                    // Optional workshop map asset: only accept safe Assets/ scene paths; reject traversal or unknown roots.
+                    var workshopMap = GetWorkshopMapInfo(mod, entry, label);
+                    if (workshopMap != null)
+                    {
+                        if (!string.IsNullOrWhiteSpace(workshopMap.RootScene))
+                        {
+                            if (IsSafeScenePath(workshopMap.RootScene))
+                            {
+                                if (!XenonReflection.TrySetPath(clone, "map.rootScene", XenValue.From(workshopMap.RootScene), out var rootError))
+                                { ok = false; Problem($"{label}: workshop map.rootScene: {rootError}"); }
+                                else _log.LogInfo($"[Xenon] {label}: applied workshop root scene '{workshopMap.RootScene}' to new map '{entry.Key}'.");
+                            }
+                            else Problem($"{label}: workshop map root scene '{workshopMap.RootScene}' is not a safe Assets/ path; ignored.");
+                        }
+                        if (!string.IsNullOrWhiteSpace(workshopMap.TerrainScene))
+                        {
+                            if (IsSafeScenePath(workshopMap.TerrainScene))
+                            {
+                                if (!XenonReflection.TrySetPath(clone, "map.additiveScene", XenValue.From(workshopMap.TerrainScene), out var sceneError))
+                                { ok = false; Problem($"{label}: workshop map.additiveScene: {sceneError}"); }
+                                else _log.LogInfo($"[Xenon] {label}: applied workshop additive scene '{workshopMap.TerrainScene}' to new map '{entry.Key}'.");
+                            }
+                            else Problem($"{label}: workshop map additive scene '{workshopMap.TerrainScene}' is not a safe Assets/ path; ignored.");
+                        }
+                    }
                     maps.Add(clone);
                     changed = true;
-                    _mapsRegistered++;
-                    _registered.Add("map|" + entry.Key);
-                    _log.LogInfo($"[Xenon] Registered new map '{entry.Key}' ({entry.Name}) from base '{entry.BasedOn}'{(ok ? "" : " with some skipped values")}.");
+                    pendingMaps.Add((entry, ok));
                 }
 
                 if (changed)
                 {
                     var replacement = Array.CreateInstance(elementType, maps.Count);
                     for (var i = 0; i < maps.Count; i++) replacement.SetValue(maps[i], i);
-                    XenonReflection.TrySetMember(mapLoader, "Maps", replacement);
+                    if (!XenonReflection.TrySetMember(mapLoader, "Maps", replacement))
+                    {
+                        Problem("Could not replace MapLoader.Maps; new maps were not registered.");
+                        return;
+                    }
+                    foreach (var pending in pendingMaps)
+                    {
+                        var entry = pending.Entry;
+                        _mapsRegistered++;
+                        _registered.Add("map|" + entry.Key);
+                        _log.LogInfo($"[Xenon] Registered new map '{entry.Key}' ({entry.Name}) from base '{entry.BasedOn}'{(pending.ValuesOk ? "" : " with some skipped values")}.");
+                    }
                 }
             }
             catch (Exception ex)
@@ -574,6 +1117,28 @@ internal sealed class XenonApplier
                     any = true;
                     if (!XenonReflection.TrySetPath(mapSettings, pair.Key.Substring("settings.".Length), pair.Value, out var error)) { ok = false; Problem($"{label}: {pair.Key}: {error}"); }
                 }
+
+                // Workshop map asset fallback: only fields the entry values do not already set.
+                var workshopMap = GetWorkshopMapInfo(mod, entry, label);
+                if (workshopMap != null)
+                {
+                    if (!entry.Values.ContainsKey("settings.latitude") && workshopMap.Latitude != 0f)
+                    {
+                        any = true;
+                        if (!XenonReflection.TrySetPath(mapSettings, "latitude", XenValue.From(workshopMap.Latitude), out var latError)) { ok = false; Problem($"{label}: workshop map latitude: {latError}"); }
+                        else _log.LogInfo($"[Xenon] {label}: applied workshop latitude {workshopMap.Latitude} to map '{key}'.");
+                    }
+                    if (!entry.Values.ContainsKey("settings.mapSize.x") && workshopMap.MapSizeX > 0f)
+                    {
+                        any = true;
+                        if (!XenonReflection.TrySetPath(mapSettings, "mapSize.x", XenValue.From(workshopMap.MapSizeX), out var sizeXError)) { ok = false; Problem($"{label}: workshop map mapSize.x: {sizeXError}"); }
+                    }
+                    if (!entry.Values.ContainsKey("settings.mapSize.y") && workshopMap.MapSizeY > 0f)
+                    {
+                        any = true;
+                        if (!XenonReflection.TrySetPath(mapSettings, "mapSize.y", XenValue.From(workshopMap.MapSizeY), out var sizeYError)) { ok = false; Problem($"{label}: workshop map mapSize.y: {sizeYError}"); }
+                    }
+                }
                 if (any && ok)
                 {
                     _mapOverridesApplied++;
@@ -581,6 +1146,102 @@ internal sealed class XenonApplier
                 }
             }
         }
+    }
+
+    // ------------------------------------------------------------------ 3D workshop assets
+
+    internal WorkshopEntryAssets? GetWorkshopAssetsCached(XenResolvedMod mod, XenContentEntry entry)
+    {
+        if (mod?.Package == null || entry == null) return null;
+        var key = mod.Id + "/" + entry.Id;
+        lock (_gate)
+        {
+            if (_workshopCache.TryGetValue(key, out var cached)) return cached;
+        }
+        WorkshopEntryAssets? assets = null;
+        if (WorkshopAssetReader.HasWorkshopAssets(entry))
+        {
+            try { assets = WorkshopAssetReader.Read(entry, mod.Package); }
+            catch (Exception ex)
+            {
+                assets = new WorkshopEntryAssets { EntryId = entry.Id };
+                assets.Errors.Add("Could not read workshop assets: " + ex.Message);
+            }
+        }
+        lock (_gate) _workshopCache[key] = assets;
+        return assets;
+    }
+
+    private void ReportWorkshopErrors(XenResolvedMod mod, XenContentEntry entry, WorkshopEntryAssets assets, string label)
+    {
+        var key = mod.Id + "/" + entry.Id;
+        lock (_gate)
+        {
+            if (!_workshopReported.Add(key)) return;
+        }
+        foreach (var error in assets.Errors) Problem($"{label}: {error}");
+    }
+
+    private void TryApplyWorkshopScene(XenResolvedMod mod, XenContentEntry entry, UnityEngine.GameObject? prefab, string label)
+    {
+        if (prefab == null) return;
+        var assets = GetWorkshopAssetsCached(mod, entry);
+        if (assets == null) return;
+        ReportWorkshopErrors(mod, entry, assets, label);
+        if (assets.Scene == null) return;
+        try
+        {
+            var result = WorkshopRuntime.Apply(prefab, assets, entry.Kind, label, Problem, _log.LogInfo);
+            if (!result.Applied) return;
+            lock (_gate)
+            {
+                _workshopScenesApplied++;
+                _workshopMeshesReplaced += result.MeshesReplaced;
+                _workshopPartsAdded += result.PartsAdded;
+                _workshopMaterialsRecolored += result.MaterialsRecolored;
+            }
+            _log.LogInfo($"[Xenon] {label}: workshop scene applied: {result.MeshesReplaced} mesh(es) replaced, {result.MaterialsRecolored} material(s) recoloured, {result.PartsAdded} part marker(s) added.");
+        }
+        catch (Exception ex)
+        {
+            Problem($"{label}: workshop scene failed: {ex.Message}");
+        }
+    }
+
+    /// <summary>Menu helper: describes the workshop assets attached to an entry, or null when it has none. Never throws.</summary>
+    public string? GetWorkshopSummary(XenResolvedMod mod, XenContentEntry entry)
+    {
+        try
+        {
+            var assets = GetWorkshopAssetsCached(mod, entry);
+            if (assets == null) return null;
+            if (assets.Scene == null)
+                return assets.Errors.Count > 0 ? "workshop assets unreadable: " + assets.Errors[0] : null;
+            var scene = assets.Scene;
+            var parts = scene.Parts?.Count(p => p != null && p.Visible) ?? 0;
+            var hardpoints = scene.Hardpoints?.Count ?? 0;
+            var colours = scene.MaterialColors?.Count ?? 0;
+            var text = $"mesh '{scene.MeshName}' ({scene.MeshSource}), {parts} part(s), {hardpoints} hardpoint(s), {colours} colour(s)";
+            if (scene.Map != null) text += $"; map preview {scene.Map.MapSizeX:0}x{scene.Map.MapSizeY:0} m, latitude {scene.Map.Latitude:0.#}";
+            if (assets.Errors.Count > 0) text += $" ({assets.Errors.Count} asset warning(s))";
+            return text;
+        }
+        catch { return null; }
+    }
+
+    private WorkshopMapAsset? GetWorkshopMapInfo(XenResolvedMod mod, XenContentEntry entry, string label)
+    {
+        var assets = GetWorkshopAssetsCached(mod, entry);
+        if (assets == null) return null;
+        ReportWorkshopErrors(mod, entry, assets, label);
+        return assets.Scene?.Map;
+    }
+
+    private static bool IsSafeScenePath(string? path)
+    {
+        if (string.IsNullOrWhiteSpace(path)) return false;
+        var p = path!.Replace('\\', '/');
+        return p.StartsWith("Assets/", StringComparison.OrdinalIgnoreCase) && !p.Contains("..");
     }
 
     private static string GetMapKey(object details)

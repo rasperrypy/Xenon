@@ -17,6 +17,8 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\Xenon.Core\Xenon.Core.csproj" />
+    <ProjectReference Include="..\..\src\Xenon.Workshop\Xenon.Workshop.csproj" />
+    <ProjectReference Include="..\..\src\Xenon.GameScanner\Xenon.GameScanner.csproj" />
   </ItemGroup>
 
 </Project>

@@ -265,7 +265,6 @@ public sealed class MainWindow : Window
         var top = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10 };
         var refresh = MakeButton("Refresh", false);
         refresh.Click += (_, _) => RefreshMods();
-        _openModsButton.Click += (_, _) => { };
         top.Children.Add(refresh);
         top.Children.Add(_openModsButton);
         panel.Children.Add(top);

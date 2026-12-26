@@ -29,11 +29,6 @@ internal static class XenonReflection
         }
     }
 
-    public static void ClearTypeCache()
-    {
-        lock (TypeGate) TypeCache.Clear();
-    }
-
     public static FieldInfo? FindField(Type type, string name)
     {
         for (var t = type; t != null; t = t.BaseType)
@@ -100,21 +95,6 @@ internal static class XenonReflection
             try { return property.GetValue(null, null); } catch { return null; }
         }
         return null;
-    }
-
-    public static bool TrySetStaticMember(Type type, string name, object? value)
-    {
-        var field = type.GetField(name, BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.IgnoreCase);
-        if (field != null)
-        {
-            try { field.SetValue(null, value); return true; } catch { return false; }
-        }
-        var property = type.GetProperty(name, BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.IgnoreCase);
-        if (property != null && property.CanWrite)
-        {
-            try { property.SetValue(null, value, null); return true; } catch { return false; }
-        }
-        return false;
     }
 
     public static object? InvokeMember(object? target, string name, params object?[] args)

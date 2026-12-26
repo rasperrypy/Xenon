@@ -152,6 +152,8 @@ public sealed class PatcherEngine
 
             try
             {
+                EnsureDirectory("mods", manifest, log);
+
                 foreach (var source in Directory.EnumerateFiles(staging, "*", SearchOption.AllDirectories)
                                              .OrderBy(p => RelativeFrom(staging, p), StringComparer.Ordinal))
                 {
@@ -176,13 +178,16 @@ public sealed class PatcherEngine
                 log.Line("ERROR while applying files: " + ex.Message);
                 log.Line("Automatic rollback starts.");
                 var rollback = RestoreFromManifest(manifest, log, out var leftovers);
-                if (rollback)
+                if (rollback && manifest.Files.Count == 0)
                 {
-                    DeleteManifestAndEmptyBackups();
+                    DeleteManifestAndEmptyBackups(removeBackupTree: true);
+                    result.Leftovers = leftovers;
                     log.Line("Rollback complete. The game folder matches its state before this patch.");
+                    foreach (var leftover in leftovers) log.Line("Left in place: " + leftover + " (not created by XenonPatcher)");
+                    try { result.Status = CheckStatus(out _); } catch { /* keep NotPatched */ }
                     return Fail(result, "Patch failed and was rolled back: " + ex.Message, log);
                 }
-                SaveManifest(manifest);
+                try { SaveManifest(manifest); } catch (Exception saveError) { log.Line("ERROR saving the incomplete backup record: " + saveError.Message); }
                 result.Leftovers = leftovers;
                 result.Status = PatcherStatus.NeedsCleanup;
                 return Fail(result, "Patch failed and automatic rollback was incomplete. Use Clean unpatch: " + ex.Message, log);
@@ -247,7 +252,7 @@ public sealed class PatcherEngine
             return result;
         }
 
-        DeleteManifestAndEmptyBackups();
+        DeleteManifestAndEmptyBackups(removeBackupTree: true);
         result.Success = true;
         result.Status = PatcherStatus.NotPatched;
         result.Message = $"Clean unpatch complete. Restored {result.FilesRestored} files and removed {result.FilesRemoved} XenonPatcher files.";
@@ -347,9 +352,13 @@ public sealed class PatcherEngine
         {
             var name = entry.FullName.Replace('\\', '/');
             if (string.IsNullOrEmpty(name) || name.EndsWith("/", StringComparison.Ordinal)) continue;
-            if (name.StartsWith("/", StringComparison.Ordinal) || name.Contains("../") || name.Contains(":/"))
+            string rel;
+            try { rel = NormalizeRelative(name); }
+            catch (Exception ex) { throw new InvalidOperationException("Unsafe path in BepInEx archive: " + name + " (" + ex.Message + ")"); }
+            var target = Path.GetFullPath(Path.Combine(destination, rel.Replace('/', Path.DirectorySeparatorChar)));
+            var destinationRoot = Path.GetFullPath(destination).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
+            if (!target.StartsWith(destinationRoot, StringComparison.OrdinalIgnoreCase))
                 throw new InvalidOperationException("Unsafe path in BepInEx archive: " + name);
-            var target = Path.Combine(destination, name.Replace('/', Path.DirectorySeparatorChar));
             var parent = Path.GetDirectoryName(target);
             if (!string.IsNullOrEmpty(parent)) Directory.CreateDirectory(parent!);
             using var input = entry.Open();
@@ -374,13 +383,21 @@ public sealed class PatcherEngine
         var rel = NormalizeRelative(relativePath);
         var target = Path.Combine(GameDirectory, rel.Replace('/', Path.DirectorySeparatorChar));
         EnsureDirectories(rel, manifest, log);
+        var installedHash = XenHashing.Sha256Hex(bytes);
 
         var existing = manifest.Files.FirstOrDefault(f => f.Type == "file" && string.Equals(f.RelativePath, rel, StringComparison.OrdinalIgnoreCase));
         if (existing != null)
         {
+            // A later payload file overwrote a file from the same archive. The original backup record stays valid.
+            existing.InstalledSha256 = installedHash;
+            SaveManifest(manifest);
             File.WriteAllBytes(target, bytes);
+            log.Line("Updated " + rel + " from the loader payload");
             return true;
         }
+
+        if (Directory.Exists(target))
+            throw new IOException("A folder already exists at " + rel + "; XenonPatcher will not replace it with a file.");
 
         if (File.Exists(target))
         {
@@ -388,36 +405,49 @@ public sealed class PatcherEngine
             var backupPath = Path.Combine(BackupDirectory, backupRel.Replace('/', Path.DirectorySeparatorChar));
             var backupParent = Path.GetDirectoryName(backupPath);
             if (!string.IsNullOrEmpty(backupParent)) Directory.CreateDirectory(backupParent!);
+            var originalHash = XenHashing.Sha256File(target);
             File.Copy(target, backupPath, overwrite: true);
+            if (!string.Equals(XenHashing.Sha256File(backupPath), originalHash, StringComparison.OrdinalIgnoreCase))
+                throw new IOException("Backup copy of " + rel + " did not match the original file; nothing was changed.");
             var record = new PatcherFileRecord
             {
                 Type = "file",
                 Action = "replaced",
                 RelativePath = rel,
                 BackupPath = backupRel,
-                OriginalSha256 = XenHashing.Sha256File(backupPath),
-                InstalledSha256 = XenHashing.Sha256Hex(bytes)
+                OriginalSha256 = originalHash,
+                InstalledSha256 = installedHash
             };
-            File.WriteAllBytes(target, bytes);
+            // Record the backup in the journal BEFORE replacing the game file, so a failed write always rolls back.
             manifest.Files.Add(record);
-            result.FilesReplaced++;
             SaveManifest(manifest);
-            log.Line("Replaced " + rel + " (backup: backups/baseline/" + backupRel + ")");
+            try
+            {
+                File.WriteAllBytes(target, bytes);
+            }
+            catch
+            {
+                // Keep the record: rollback checks whether the target still matches the original and restores it if not.
+                throw;
+            }
+            result.FilesReplaced++;
+            log.Line("Replaced " + rel + " (backup: backups/baseline/" + backupRel + ", original SHA-256 " + originalHash + ")");
             return true;
         }
 
         Directory.CreateDirectory(Path.GetDirectoryName(target) ?? GameDirectory);
-        File.WriteAllBytes(target, bytes);
         var created = new PatcherFileRecord
         {
             Type = "file",
             Action = "created",
             RelativePath = rel,
-            InstalledSha256 = XenHashing.Sha256Hex(bytes)
+            InstalledSha256 = installedHash
         };
+        // Record the file BEFORE writing it, so a partial write or I/O error is cleaned up by rollback.
         manifest.Files.Add(created);
-        result.FilesAdded++;
         SaveManifest(manifest);
+        File.WriteAllBytes(target, bytes);
+        result.FilesAdded++;
         log.Line("Added " + rel);
         return true;
     }
@@ -426,14 +456,22 @@ public sealed class PatcherEngine
     {
         var parts = relativeFilePath.Split('/');
         for (var i = 0; i < parts.Length - 1; i++)
+            EnsureDirectory(string.Join("/", parts.Take(i + 1)), manifest, log);
+    }
+
+    private void EnsureDirectory(string relativeDirectory, PatcherManifest manifest, PatcherLogger log)
+    {
+        var parts = NormalizeRelative(relativeDirectory).Split(new[] { '/' }, StringSplitOptions.RemoveEmptyEntries);
+        for (var i = 0; i < parts.Length; i++)
         {
             var relDir = string.Join("/", parts.Take(i + 1));
             if (manifest.Files.Any(f => f.Type == "directory" && string.Equals(f.RelativePath, relDir, StringComparison.OrdinalIgnoreCase))) continue;
             var full = Path.Combine(GameDirectory, relDir.Replace('/', Path.DirectorySeparatorChar));
             if (Directory.Exists(full)) continue;
-            Directory.CreateDirectory(full);
+            // Record the folder BEFORE creating it, so rollback removes a folder left by a partial attempt.
             manifest.Files.Add(new PatcherFileRecord { Type = "directory", Action = "directory", RelativePath = relDir });
             SaveManifest(manifest);
+            Directory.CreateDirectory(full);
             log.Line("Created folder " + relDir);
         }
     }
@@ -441,34 +479,85 @@ public sealed class PatcherEngine
     private bool RestoreFromManifest(PatcherManifest manifest, PatcherLogger log, out List<string> leftovers, PatcherResult? result = null)
     {
         leftovers = new List<string>();
-        var ok = true;
+        var ok = RemoveKnownRuntimeFiles(manifest, log, result, leftovers);
         var files = manifest.Files.Where(f => f.Type == "file").Reverse().ToList();
         var dirs = manifest.Files.Where(f => f.Type == "directory").Reverse().ToList();
 
         foreach (var record in files)
         {
-            var rel = NormalizeRelative(record.RelativePath);
+            string rel;
+            try { rel = NormalizeRelative(record.RelativePath ?? string.Empty); }
+            catch (Exception ex)
+            {
+                ok = false;
+                leftovers.Add((record.RelativePath ?? "?") + " (unsafe path in backup record; record kept)");
+                log.Line("ERROR: unsafe path in backup record '" + record.RelativePath + "': " + ex.Message);
+                continue;
+            }
             var target = Path.Combine(GameDirectory, rel.Replace('/', Path.DirectorySeparatorChar));
             try
             {
                 if (record.Action == "replaced")
                 {
                     var backupRel = string.IsNullOrEmpty(record.BackupPath) ? "files/" + rel : record.BackupPath!;
-                    var backup = Path.Combine(BackupDirectory, backupRel.Replace('/', Path.DirectorySeparatorChar));
+                    var backup = ResolveBackupPath(backupRel, out var backupError);
+                    if (backup == null)
+                    {
+                        ok = false;
+                        leftovers.Add(rel + " (unsafe backup path '" + backupRel + "' in the backup record; record kept)");
+                        log.Line("ERROR: unsafe backup path for " + rel + ": " + backupError + "; original left in place and the record was kept.");
+                        continue;
+                    }
                     if (!File.Exists(backup))
                     {
                         ok = false;
-                        leftovers.Add(rel + " (backup missing at backups/baseline/" + backupRel + "; original left in place)");
-                        log.Line("ERROR: backup missing for " + rel + "; file was left in place.");
+                        leftovers.Add(rel + " (backup missing at backups/baseline/" + backupRel + "; record kept)");
+                        log.Line("ERROR: backup missing for " + rel + " at " + backup + "; original left in place and the record was kept.");
                         continue;
                     }
-                    File.Copy(backup, target, overwrite: true);
-                    File.Delete(backup);
-                    if (result != null) result.FilesRestored++;
-                    log.Line("Restored original " + rel);
+                    if (string.IsNullOrWhiteSpace(record.OriginalSha256))
+                    {
+                        ok = false;
+                        leftovers.Add(rel + " (backup has no recorded SHA-256; record kept)");
+                        log.Line("ERROR: backup for " + rel + " has no recorded SHA-256; refusing to restore an unverified backup. The record was kept.");
+                        continue;
+                    }
+                    var backupHash = XenHashing.Sha256File(backup);
+                    if (!string.Equals(backupHash, record.OriginalSha256, StringComparison.OrdinalIgnoreCase))
+                    {
+                        ok = false;
+                        leftovers.Add(rel + " (backup integrity check failed: expected " + record.OriginalSha256 + ", found " + backupHash + "; backup and record kept)");
+                        log.Line("ERROR: backup integrity check failed for " + rel + ": expected SHA-256 " + record.OriginalSha256 + ", found " + backupHash + "; original game file left in place and the backup record was kept.");
+                        continue;
+                    }
+
+                    var targetExists = File.Exists(target);
+                    if (targetExists && string.Equals(XenHashing.Sha256File(target), record.OriginalSha256, StringComparison.OrdinalIgnoreCase))
+                    {
+                        log.Line("Original " + rel + " is already in place (matches backup SHA-256).");
+                    }
+                    else
+                    {
+                        var parent = Path.GetDirectoryName(target);
+                        if (!string.IsNullOrEmpty(parent) && !Directory.Exists(parent)) Directory.CreateDirectory(parent!);
+                        File.Copy(backup, target, overwrite: true);
+                        var restoredHash = XenHashing.Sha256File(target);
+                        if (!string.Equals(restoredHash, record.OriginalSha256, StringComparison.OrdinalIgnoreCase))
+                            throw new IOException("restored file SHA-256 " + restoredHash + " does not match the backup SHA-256 " + record.OriginalSha256 + ".");
+                        if (result != null) result.FilesRestored++;
+                        log.Line("Restored original " + rel + " (SHA-256 verified)");
+                    }
+                    TryDeleteBackupFile(backup, log);
                 }
                 else if (record.Action == "created")
                 {
+                    if (Directory.Exists(target))
+                    {
+                        ok = false;
+                        leftovers.Add(rel + " (a folder now exists at this file path; record kept)");
+                        log.Line("ERROR: " + rel + " is now a folder that XenonPatcher did not create; record kept.");
+                        continue;
+                    }
                     if (File.Exists(target)) File.Delete(target);
                     if (result != null) result.FilesRemoved++;
                     log.Line("Removed " + rel);
@@ -476,6 +565,13 @@ public sealed class PatcherEngine
                 else if (record.Action == "kept")
                 {
                     log.Line("Kept pre-existing " + rel + " (not created by XenonPatcher)");
+                }
+                else
+                {
+                    ok = false;
+                    leftovers.Add(rel + " (unknown backup record action '" + record.Action + "'; record kept)");
+                    log.Line("ERROR: unknown backup record action '" + record.Action + "' for " + rel + "; record kept.");
+                    continue;
                 }
                 manifest.Files.Remove(record);
                 SaveManifest(manifest);
@@ -490,7 +586,15 @@ public sealed class PatcherEngine
 
         foreach (var record in dirs)
         {
-            var rel = NormalizeRelative(record.RelativePath);
+            string rel;
+            try { rel = NormalizeRelative(record.RelativePath ?? string.Empty); }
+            catch (Exception ex)
+            {
+                ok = false;
+                leftovers.Add((record.RelativePath ?? "?") + " (unsafe folder path in backup record; record kept)");
+                log.Line("ERROR: unsafe folder path in backup record '" + record.RelativePath + "': " + ex.Message);
+                continue;
+            }
             var dir = Path.Combine(GameDirectory, rel.Replace('/', Path.DirectorySeparatorChar));
             try
             {
@@ -521,18 +625,175 @@ public sealed class PatcherEngine
         return ok;
     }
 
+    /// <summary>
+    /// BepInEx and the loader write these files at runtime, after XenonPatcher recorded its install. They are not part
+    /// of the install journal, so clean unpatch removes the known ones inside the BepInEx folder XenonPatcher created.
+    /// Other files (for example the owner's own plugins or configs) are left in place and reported as leftovers.
+    /// </summary>
+    private bool RemoveKnownRuntimeFiles(PatcherManifest manifest, PatcherLogger log, PatcherResult? result, List<string> leftovers)
+    {
+        var ok = true;
+        if (!manifest.Files.Any(f => f.Type == "directory" && string.Equals(f.RelativePath, "BepInEx", StringComparison.OrdinalIgnoreCase))) return true;
+
+        foreach (var rel in new[] { "BepInEx/LogOutput.log", "BepInEx/config/BepInEx.cfg", "BepInEx/config/com.xenon.loader.cfg" })
+        {
+            if (manifest.Files.Any(f => f.Type == "file" && string.Equals(f.RelativePath, rel, StringComparison.OrdinalIgnoreCase))) continue;
+            var full = Path.Combine(GameDirectory, rel.Replace('/', Path.DirectorySeparatorChar));
+            if (!File.Exists(full)) continue;
+            try
+            {
+                File.Delete(full);
+                if (result != null) result.FilesRemoved++;
+                log.Line("Removed BepInEx runtime file " + rel);
+            }
+            catch (Exception ex)
+            {
+                ok = false;
+                leftovers.Add(rel + " (BepInEx runtime file could not be removed: " + ex.Message + ")");
+                log.Line("ERROR removing BepInEx runtime file " + rel + ": " + ex.Message);
+            }
+        }
+
+        var logDir = Path.Combine(GameDirectory, "BepInEx");
+        try
+        {
+            // Windows pattern matching is unreliable with several dots, so use LogOutput.log* and skip the main log.
+            foreach (var logFile in Directory.GetFiles(logDir, "LogOutput.log*"))
+            {
+                var name = Path.GetFileName(logFile);
+                if (string.Equals(name, "LogOutput.log", StringComparison.OrdinalIgnoreCase)) continue;
+                try
+                {
+                    File.Delete(logFile);
+                    if (result != null) result.FilesRemoved++;
+                    log.Line("Removed BepInEx runtime log " + name);
+                }
+                catch (Exception ex)
+                {
+                    ok = false;
+                    leftovers.Add("BepInEx/" + name + " (BepInEx runtime log could not be removed: " + ex.Message + ")");
+                    log.Line("ERROR removing BepInEx runtime log " + name + ": " + ex.Message);
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            if (Directory.Exists(logDir))
+            {
+                ok = false;
+                leftovers.Add("BepInEx/LogOutput.log* (could not scan BepInEx runtime logs: " + ex.Message + ")");
+                log.Line("ERROR scanning BepInEx runtime logs: " + ex.Message);
+            }
+        }
+
+        var cacheDir = Path.Combine(GameDirectory, "BepInEx", "cache");
+        if (Directory.Exists(cacheDir))
+        {
+            try
+            {
+                Directory.Delete(cacheDir, recursive: true);
+                log.Line("Removed BepInEx runtime cache folder");
+            }
+            catch (Exception ex)
+            {
+                ok = false;
+                leftovers.Add("BepInEx/cache/ (BepInEx runtime cache could not be removed: " + ex.Message + ")");
+                log.Line("ERROR removing BepInEx runtime cache folder: " + ex.Message);
+            }
+        }
+
+        // BepInEx creates these folders on first run when the archive did not ship them. Remove them only when empty.
+        foreach (var relDir in new[] { "BepInEx/config", "BepInEx/patchers" })
+        {
+            if (manifest.Files.Any(f => f.Type == "directory" && string.Equals(f.RelativePath, relDir, StringComparison.OrdinalIgnoreCase))) continue;
+            var dir = Path.Combine(GameDirectory, relDir.Replace('/', Path.DirectorySeparatorChar));
+            if (!Directory.Exists(dir)) continue;
+            try
+            {
+                if (Directory.GetFileSystemEntries(dir).Length == 0)
+                {
+                    Directory.Delete(dir);
+                    log.Line("Removed empty BepInEx runtime folder " + relDir);
+                }
+            }
+            catch (Exception ex)
+            {
+                ok = false;
+                leftovers.Add(relDir + "/ (BepInEx runtime folder could not be removed: " + ex.Message + ")");
+                log.Line("ERROR removing empty BepInEx runtime folder " + relDir + ": " + ex.Message);
+            }
+        }
+
+        return ok;
+    }
+
+    private string? ResolveBackupPath(string backupRelativePath, out string error)
+    {
+        error = string.Empty;
+        try
+        {
+            var rel = NormalizeRelative(backupRelativePath);
+            var root = Path.GetFullPath(BackupDirectory).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
+            var full = Path.GetFullPath(Path.Combine(BackupDirectory, rel.Replace('/', Path.DirectorySeparatorChar)));
+            if (!full.StartsWith(root, StringComparison.OrdinalIgnoreCase))
+            {
+                error = "Path is outside backups/baseline.";
+                return null;
+            }
+            return full;
+        }
+        catch (Exception ex)
+        {
+            error = ex.Message;
+            return null;
+        }
+    }
+
+    private static void TryDeleteBackupFile(string backup, PatcherLogger log)
+    {
+        try
+        {
+            if (File.Exists(backup)) File.Delete(backup);
+        }
+        catch (Exception ex)
+        {
+            log.Line("WARNING: restored the original file but could not delete backup " + backup + ": " + ex.Message);
+        }
+    }
+
     private void SaveManifest(PatcherManifest manifest)
     {
         Directory.CreateDirectory(BackupDirectory);
         var temp = ManifestPath + ".tmp";
         File.WriteAllText(temp, XenJson.Serialize(manifest), new UTF8Encoding(false));
-        if (File.Exists(ManifestPath)) File.Delete(ManifestPath);
+        if (File.Exists(ManifestPath))
+        {
+            try
+            {
+                File.Replace(temp, ManifestPath, null);
+                return;
+            }
+            catch
+            {
+                // Some file systems do not support File.Replace. Fall back to delete and move.
+                File.Delete(ManifestPath);
+            }
+        }
         File.Move(temp, ManifestPath);
     }
 
-    private void DeleteManifestAndEmptyBackups()
+    private void DeleteManifestAndEmptyBackups(bool removeBackupTree = false)
     {
         if (File.Exists(ManifestPath)) File.Delete(ManifestPath);
+        foreach (var suffix in new[] { ".tmp", ".bak" })
+        {
+            try { if (File.Exists(ManifestPath + suffix)) File.Delete(ManifestPath + suffix); } catch { /* best effort */ }
+        }
+        if (removeBackupTree && Directory.Exists(BackupDirectory))
+        {
+            try { Directory.Delete(BackupDirectory, recursive: true); }
+            catch { TryDeleteEmptyTree(BackupDirectory); }
+        }
         var filesDir = Path.Combine(BackupDirectory, "files");
         if (Directory.Exists(filesDir)) TryDeleteEmptyTree(filesDir);
         if (Directory.Exists(BackupDirectory)) TryDeleteEmptyTree(BackupDirectory);
@@ -560,9 +821,18 @@ public sealed class PatcherEngine
 
     private static string NormalizeRelative(string path)
     {
-        var rel = path.Replace('\\', '/').TrimStart('/');
-        if (rel.Length == 0 || rel.Contains("../") || rel == ".." || rel.Contains(":/"))
+        if (string.IsNullOrEmpty(path)) throw new InvalidOperationException("Unsafe relative path: empty path");
+        var raw = path.Replace('\\', '/');
+        if (raw.StartsWith("/", StringComparison.Ordinal) || raw.IndexOf(':') >= 0)
             throw new InvalidOperationException("Unsafe relative path: " + path);
-        return rel;
+        var segments = new List<string>();
+        foreach (var segment in raw.Split('/'))
+        {
+            if (segment.Length == 0 || segment == ".") continue;
+            if (segment == "..") throw new InvalidOperationException("Unsafe relative path: " + path);
+            segments.Add(segment);
+        }
+        if (segments.Count == 0) throw new InvalidOperationException("Unsafe relative path: " + path);
+        return string.Join("/", segments);
     }
 }

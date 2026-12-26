@@ -110,6 +110,11 @@ public class HeadlessAndStoreTests
         Assert.Equal(1, noGame.code);
         Assert.Contains("does not exist", noGame.stderr);
 
+        var badHardpoint = await RunCli("clone", "--game", game, "--mock", "--id", "com.owner.bad", "--name", "Bad", "--author", "Owner", "--kind", "aircraft", "--key", "CAS1", "--new-key", "CAS1Y", "--new-name", "CAS1 Y", "--out", temp.Combine("badhp.xen"), "--hardpoint", "CAS1:0,abc");
+        Assert.Equal(2, badHardpoint.code);
+        Assert.Contains("--hardpoint", badHardpoint.stderr);
+        Assert.False(File.Exists(temp.Combine("badhp.xen")));
+
         var badId = await RunCli("new", "--game", game, "--mock", "--id", "Bad Id", "--name", "Bad", "--author", "Owner", "--out", temp.Combine("bad.xen"));
         Assert.Equal(1, badId.code);
         Assert.Contains("manifest.id", badId.stderr);

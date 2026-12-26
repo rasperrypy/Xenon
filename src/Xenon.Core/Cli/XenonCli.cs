@@ -40,7 +40,7 @@ public static class XenonCli
                     return 2;
             }
         }
-        catch (Exception ex) when (ex is XenPackageException || ex is IOException || ex is ArgumentException || ex is InvalidOperationException || ex is UnauthorizedAccessException)
+        catch (Exception ex) when (ex is XenPackageException || ex is IOException || ex is ArgumentException || ex is InvalidOperationException || ex is UnauthorizedAccessException || ex is FormatException)
         {
             stderr.WriteLine("Error: " + ex.Message);
             return 1;
@@ -161,12 +161,22 @@ public static class XenonCli
         foreach (var spec in args.All("hardpoint"))
         {
             var split = spec.Split(new[] { ':' }, 2);
-            if (split.Length != 2 || string.IsNullOrWhiteSpace(split[0]) || !split[1].Split(',').Select(s => int.TryParse(s.Trim(), out _)).Any(ok => ok))
+            var indexParts = split.Length == 2 ? split[1].Split(',') : Array.Empty<string>();
+            if (split.Length != 2 || string.IsNullOrWhiteSpace(split[0]) || indexParts.Length == 0 || indexParts.Any(s => !int.TryParse(s.Trim(), out _)))
             {
                 stderr.WriteLine($"Error: --hardpoint must look like AircraftKey:0,1. Got '{spec}'.");
                 return 2;
             }
-            var indices = split[1].Split(',').Select(s => int.Parse(s.Trim())).ToList();
+            var indices = new List<int>();
+            foreach (var part in indexParts)
+            {
+                if (!int.TryParse(part.Trim(), out var index))
+                {
+                    stderr.WriteLine($"Error: --hardpoint must look like AircraftKey:0,1. Got '{spec}'.");
+                    return 2;
+                }
+                indices.Add(index);
+            }
             if (indices.Any(i => i < 0)) { stderr.WriteLine("Error: hardpoint indices must be zero or greater."); return 2; }
             entry.Integration.Hardpoints.Add(new XenHardpointTarget { Aircraft = split[0].Trim(), Indices = indices });
         }
