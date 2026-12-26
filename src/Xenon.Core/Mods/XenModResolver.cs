@@ -144,14 +144,16 @@ public static class XenModResolver
             string? conflict = null;
             foreach (var entry in mod.Package.Entries)
             {
+                // Overrides of the same vanilla entry may stack across mods; new entries must be unique.
+                if (!entry.IsNew) continue;
+                if (!newKeys.Add(entry.Kind + "|" + entry.Key))
+                {
+                    conflict = $"New {entry.Kind} key '{entry.Key}' is already provided by another mod.";
+                    break;
+                }
                 if (!entryIds.Add(entry.Id))
                 {
                     conflict = $"Entry id '{entry.Id}' is already provided by another mod.";
-                    break;
-                }
-                if (entry.IsNew && !newKeys.Add(entry.Kind + "|" + entry.Key))
-                {
-                    conflict = $"New {entry.Kind} key '{entry.Key}' is already provided by another mod.";
                     break;
                 }
             }

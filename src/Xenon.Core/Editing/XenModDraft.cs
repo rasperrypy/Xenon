@@ -119,19 +119,13 @@ public sealed class XenDraftEntry
         if (Values.TryGetValue("mount.jsonKey", out _)) Values["mount.jsonKey"] = XenValue.From(newKey);
         if (Values.TryGetValue("map.jsonKeyPath", out _)) Values["map.jsonKeyPath"] = XenValue.From(newKey);
 
-        foreach (var field in new[] { "definition.unitName", "definition.WorkshopTag", "parameters.aircraftName", "mount.mountName", "mount.description", "weapon.weaponName", "weapon.shortName", "map.mapName", "map.workshopTag" })
+        foreach (var field in new[] { "definition.unitName", "definition.workshopTag", "definition.WorkshopTag", "parameters.aircraftName", "mount.mountName", "weapon.weaponName", "weapon.shortName", "map.mapName", "map.workshopTag" })
         {
             if (!Values.ContainsKey(field)) continue;
-            if (field.EndsWith("WorkshopTag", StringComparison.Ordinal) && Kind == XenKinds.Missile || field == "definition.WorkshopTag" && Kind == XenKinds.Vehicle)
+            if (Kind == XenKinds.Missile || Kind == XenKinds.Vehicle)
             {
-                // Combat vehicles and missiles use WorkshopTag as an empty optional field. Keep it empty.
-                continue;
-            }
-            if (field == "mount.description" || field.StartsWith("weapon.", StringComparison.Ordinal) && Kind == XenKinds.Weapon)
-            {
-                // Weapon projectile names are optional; the mountName is what the loadout menu shows.
-                if (field.StartsWith("weapon.", StringComparison.Ordinal)) Values[field] = XenValue.From(newName);
-                continue;
+                // Vehicles and missiles store WorkshopTag as an optional field. Keep it as the base has it.
+                if (field == "definition.workshopTag" || field == "definition.WorkshopTag") continue;
             }
             Values[field] = XenValue.From(newName);
         }
@@ -339,6 +333,7 @@ public sealed class XenModDraft
 
         AddIdentityValue(entry, XenValidator.IdentityField(baseEntry.Kind)!, newKey);
         AddOrUpdate(entry, "definition.unitName", newName);
+        AddOrUpdateIfPresent(entry, "definition.workshopTag", newName);
         AddOrUpdateIfPresent(entry, "definition.WorkshopTag", newName);
         AddOrUpdateIfPresent(entry, "parameters.aircraftName", newName);
         AddOrUpdateIfPresent(entry, "mount.mountName", newName);
@@ -393,9 +388,10 @@ public sealed class XenModDraft
         return XenPackageWriter.Write(package, path, validate: true, actualGameVersion: actualGameVersion ?? Catalog?.GameVersion);
     }
 
-    private static XenEntrySource SourceFor(GameCatalogEntry baseEntry) => new()
+    private XenEntrySource SourceFor(GameCatalogEntry baseEntry) => new()
     {
-        GameVersion = baseEntry.Map != null ? null : null,
+        GameVersion = Catalog?.GameVersion,
+        UnityVersion = Catalog?.UnityVersion,
         GameClass = baseEntry.Kind
     };
 

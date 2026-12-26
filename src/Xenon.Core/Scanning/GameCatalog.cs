@@ -175,7 +175,7 @@ public static class MockGameFolder
         {
             ["definition.jsonKey"] = "CAS1",
             ["definition.unitName"] = "A-19 Brawler",
-            ["definition.WorkshopTag"] = "A-19 Brawler",
+            ["definition.workshopTag"] = "A-19 Brawler",
             ["definition.code"] = "A-19",
             ["definition.description"] = "Rugged precision strike aircraft.",
             ["definition.mass"] = 10620,
@@ -195,7 +195,7 @@ public static class MockGameFolder
         {
             ["definition.jsonKey"] = "bomb_125_HD",
             ["definition.unitName"] = "PAB-125HD",
-            ["definition.WorkshopTag"] = "",
+            ["definition.workshopTag"] = "",
             ["definition.code"] = "BOMB",
             ["definition.description"] = "A high drag 125kg bomb.",
             ["definition.mass"] = 125.0,
@@ -209,7 +209,7 @@ public static class MockGameFolder
         {
             ["definition.jsonKey"] = "6x6_1_AA",
             ["definition.unitName"] = "AFV6 AA",
-            ["definition.WorkshopTag"] = "",
+            ["definition.workshopTag"] = "",
             ["definition.code"] = "AA",
             ["definition.description"] = "Short range air-defence variant.",
             ["definition.mass"] = 20000.0,

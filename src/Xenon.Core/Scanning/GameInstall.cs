@@ -121,7 +121,11 @@ public static class GameDetector
             if (b >= 32 && b < 127)
             {
                 builder.Append((char)b);
-                if (builder.Length > 400) break;
+                if (builder.Length == 400)
+                {
+                    yield return builder.ToString();
+                    builder.Clear();
+                }
             }
             else
             {
@@ -203,6 +207,7 @@ public static class GameDetector
     }
 
 #if NET8_0_OR_GREATER
+    [System.Runtime.Versioning.SupportedOSPlatform("windows")]
     private static string? ReadRegistry(string key, string valueName)
     {
         try { return Microsoft.Win32.Registry.GetValue(key, valueName, null) as string; }
