@@ -346,7 +346,8 @@ public class WorkshopModuleTests
                     Assert.False(string.IsNullOrWhiteSpace(field.Label), $"{label}/{field.Path}: no label.");
                     Assert.True(c.Doc.TryGetField(field.Path, out var current), $"{label}: stat field '{field.Path}' does not exist in the document.");
                     Assert.Equal(current, field.Value);
-                    Assert.True(c.Entry.BaseValues.ContainsKey(field.Path) || c.Entry.Values.ContainsKey(field.Path) || (c.Doc.BaseEntry?.Values.ContainsKey(field.Path) ?? false),
+                    var virtualOrdnance = field.Path == WorkshopDocument.OrdnanceBlastYieldField || field.Path == WorkshopDocument.OrdnancePierceDamageField;
+                    Assert.True(virtualOrdnance || c.Entry.BaseValues.ContainsKey(field.Path) || c.Entry.Values.ContainsKey(field.Path) || (c.Doc.BaseEntry?.Values.ContainsKey(field.Path) ?? false),
                         $"{label}: stat field '{field.Path}' is not part of the entry values.");
                 }
             }

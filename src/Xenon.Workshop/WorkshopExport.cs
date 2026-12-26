@@ -34,6 +34,14 @@ public sealed class WorkshopSceneAsset
     public List<WorkshopPart> Parts { get; set; } = new();
     public List<WorkshopHardpoint> Hardpoints { get; set; } = new();
     public WorkshopMapAsset? Map { get; set; }
+    public WorkshopOrdnanceAsset? Ordnance { get; set; }
+}
+
+/// <summary>Optional real prefab warhead values for cloned projectile/Missile components (0 = keep the base value).</summary>
+public sealed class WorkshopOrdnanceAsset
+{
+    public float BlastYield { get; set; }
+    public float PierceDamage { get; set; }
 }
 
 public sealed class WorkshopMaterialsAsset
@@ -156,6 +164,8 @@ public static class CleanWorkshopExporter
         scene.MaterialColors = new Dictionary<string, string>(asset.MaterialColors ?? new Dictionary<string, string>(), StringComparer.OrdinalIgnoreCase);
         scene.Parts = asset.Parts ?? new List<WorkshopPart>();
         scene.Hardpoints = asset.Hardpoints ?? new List<WorkshopHardpoint>();
+        scene.OrdnanceBlastYield = asset.Ordnance?.BlastYield ?? 0f;
+        scene.OrdnancePierceDamage = asset.Ordnance?.PierceDamage ?? 0f;
         if (asset.Map != null)
         {
             scene.MapSizeX = asset.Map.MapSizeX;
@@ -191,6 +201,7 @@ public static class CleanWorkshopExporter
 
     public static WorkshopSceneAsset ToAsset(WorkshopDocument document)
     {
+        document.SyncMapSceneFromFields();
         var scene = document.Scene;
         var dto = new WorkshopSceneAsset
         {
@@ -214,6 +225,14 @@ public static class CleanWorkshopExporter
                 Latitude = scene.Latitude,
                 RootScene = scene.RootScene ?? string.Empty,
                 TerrainScene = scene.TerrainScene ?? string.Empty
+            };
+        }
+        if (scene.OrdnanceBlastYield > 0f || scene.OrdnancePierceDamage > 0f)
+        {
+            dto.Ordnance = new WorkshopOrdnanceAsset
+            {
+                BlastYield = scene.OrdnanceBlastYield,
+                PierceDamage = scene.OrdnancePierceDamage
             };
         }
         return dto;

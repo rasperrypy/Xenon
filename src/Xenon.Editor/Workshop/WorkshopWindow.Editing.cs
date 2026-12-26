@@ -246,10 +246,11 @@ public sealed partial class WorkshopWindow
         }
         _doc.Scene.Hardpoints.Add(hp);
         _selectedHpIndex = _doc.Scene.Hardpoints.Count - 1;
+        WorkshopHardpointSync.SyncIntegration(_doc);
         _viewport.SetScene(_doc.Scene);
         RefreshHardpointsList();
         RefreshIssuesText();
-        SetStatus($"Added hardpoint '{hp.Name}' at index {hp.Index}.");
+        SetStatus($"Added hardpoint '{hp.Name}' at index {hp.Index}." + HardpointNote());
     }
 
     private void RemoveSelectedHardpoint()
@@ -258,10 +259,11 @@ public sealed partial class WorkshopWindow
         var removed = _doc.Scene.Hardpoints[_selectedHpIndex];
         _doc.Scene.Hardpoints.RemoveAt(_selectedHpIndex);
         if (_selectedHpIndex >= _doc.Scene.Hardpoints.Count) _selectedHpIndex = _doc.Scene.Hardpoints.Count - 1;
+        WorkshopHardpointSync.SyncIntegration(_doc);
         _viewport.SetScene(_doc.Scene);
         RefreshHardpointsList();
         RefreshIssuesText();
-        SetStatus($"Removed hardpoint '{removed.Name}'.");
+        SetStatus($"Removed hardpoint '{removed.Name}'." + HardpointNote());
     }
 
     private void ApplyHardpointEditor()
@@ -285,26 +287,33 @@ public sealed partial class WorkshopWindow
         hp.Index = index;
 
         var note = string.Empty;
-        if (string.Equals(_doc.Entry.Kind, XenKinds.Weapon, StringComparison.Ordinal) && hp.AircraftKey.Length > 0)
+        try
         {
-            try
-            {
-                var integration = _doc.Entry.Integration.Hardpoints;
-                var target = integration.FirstOrDefault(h => string.Equals(h.Aircraft, hp.AircraftKey, StringComparison.OrdinalIgnoreCase));
-                if (target == null)
-                {
-                    target = new XenHardpointTarget { Aircraft = hp.AircraftKey };
-                    integration.Add(target);
-                }
-                if (!target.Indices.Contains(index)) target.Indices.Add(index);
-                note = $" integration.hardpoints now targets {hp.AircraftKey} at index {index}.";
-            }
-            catch (Exception ex) { note = " Could not update integration.hardpoints: " + ex.Message; }
+            var targets = WorkshopHardpointSync.SyncIntegration(_doc);
+            note = string.Equals(_doc.Entry.Kind, XenKinds.Weapon, StringComparison.Ordinal)
+                ? $" integration.hardpoints now has {targets} explicit aircraft/index target(s) from the hardpoint markers."
+                : string.Empty;
         }
+        catch (Exception ex) { note = " Could not update integration.hardpoints: " + ex.Message; }
         _viewport.SetScene(_doc.Scene);
         RefreshHardpointsList();
         RefreshRightPanel();
         SetStatus($"Updated hardpoint '{hp.Name}'.{note}");
+    }
+
+    private string HardpointNote()
+    {
+        if (_doc == null) return string.Empty;
+        if (string.Equals(_doc.Entry.Kind, XenKinds.Weapon, StringComparison.Ordinal))
+        {
+            try
+            {
+                var targets = WorkshopHardpointSync.SyncIntegration(_doc);
+                return $" integration.hardpoints has {targets} explicit aircraft/index target(s).";
+            }
+            catch (Exception ex) { return " Could not update integration.hardpoints: " + ex.Message; }
+        }
+        return " Scene hardpoint markers for " + _doc.Entry.Kind + " entries are editor/visual metadata only; they do not add game hardpoint stations.";
     }
 
     // ------------------------------------------------------------------ right panel
@@ -424,6 +433,8 @@ public sealed partial class WorkshopWindow
                                 SetStatus(string.IsNullOrWhiteSpace(error) ? "Invalid value for " + path + "." : error, true);
                                 return;
                             }
+                            capturedDoc.SyncMapSceneFromFields();
+                            if (capturedDoc.ContentType == WorkshopContentType.Map) _viewport.SetScene(capturedDoc.Scene);
                             box.BorderBrush = CardBorderBrush;
                             box.Background = capturedDoc.IsModified(path) ? ModifiedBrush : InputBrush;
                             SetStatus($"{path} = {capturedDoc.FieldValue(path)}");

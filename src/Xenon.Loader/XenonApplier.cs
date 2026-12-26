@@ -38,6 +38,7 @@ internal sealed class XenonApplier
     private int _workshopMaterialsRecolored;
     private int _generatedWeaponMounts;
     private int _projectilePrefabsCloned;
+    private int _workshopOrdnanceApplied;
 
     public XenonApplier(ManualLogSource log, List<XenResolvedMod> mods)
     {
@@ -54,6 +55,7 @@ internal sealed class XenonApplier
     public int WorkshopMaterialsRecolored => _workshopMaterialsRecolored;
     public int GeneratedWeaponMounts => _generatedWeaponMounts;
     public int ProjectilePrefabsCloned => _projectilePrefabsCloned;
+    public int WorkshopOrdnanceApplied => _workshopOrdnanceApplied;
     public int NewEntriesRegistered => _registered.Count(k => !k.StartsWith("map|", StringComparison.OrdinalIgnoreCase)) + _mapsRegistered - _generatedWeaponMounts;
     public IReadOnlyList<string> Problems { get { lock (_gate) return _problems.ToList(); } }
     public bool IsRegistered(string kind, string key) => _registered.Contains(kind + "|" + key);
@@ -270,6 +272,7 @@ internal sealed class XenonApplier
         _registered.Add(entry.Kind + "|" + entry.Key);
         _log.LogInfo($"[Xenon] Registered new {entry.Kind} '{entry.Key}' ({entry.Name}){(ok ? "" : " with some skipped values")}.");
         TryApplyWorkshopScene(mod, entry, registeredPrefab, label);
+        TryApplyWorkshopOrdnance(mod, entry, registeredPrefab, label);
     }
 
     private void RebindDefinition(UnityEngine.GameObject prefab, object definition)
@@ -369,8 +372,10 @@ internal sealed class XenonApplier
         // Gun ammo is read from the Gun component, not from mount.ammo. Mirror an explicit mount.ammo change.
         TryApplyGunAmmo(baseMount, info, prefabGo, baseInfo, entry, label);
 
-        // WeaponMount.Initialize recomputes ammo, mountName and info from the prefab; call it only on the clone.
+        // WeaponMount.Initialize recomputes ammo, mountName, info, massPerRound and costPerRound from the prefab;
+        // call it only on the clone, then put this entry's explicit mount.*/weapon.* values back on top.
         TryInitializeMount(clone, label);
+        ReapplyWeaponValuesAfterInitialize(clone, entry.Values, label);
 
         if (!RegistrationContainersReady(encyclopedia, "weaponMounts", "WeaponLookup", label, XenKinds.Weapon)) return;
 
@@ -381,6 +386,15 @@ internal sealed class XenonApplier
         _registered.Add(XenKinds.Weapon + "|" + entry.Key);
         _log.LogInfo($"[Xenon] Registered new weapon '{entry.Key}' ({entry.Name}){(ok ? "" : " with some skipped values")}.");
         TryApplyWorkshopScene(mod, entry, prefabGo, label);
+        // The mount prefab may be a pylon without a Missile component; the linked projectile prefab is the real target.
+        TryApplyWorkshopOrdnance(mod, entry, prefabGo, label, reportMissing: false);
+        try
+        {
+            var currentInfo = XenonReflection.GetMember(clone, "info");
+            var projectile = currentInfo == null ? null : XenonReflection.GetMember(currentInfo, "weaponPrefab") as UnityEngine.GameObject;
+            if (projectile != null && !ReferenceEquals(projectile, prefabGo)) TryApplyWorkshopOrdnance(mod, entry, projectile, label + " (projectile)");
+        }
+        catch (Exception ex) { Problem($"{label}: could not apply workshop ordnance values to the projectile: {ex.Message}"); }
     }
 
     private void RebindInfo(UnityEngine.GameObject prefab, object info)
@@ -535,6 +549,67 @@ internal sealed class XenonApplier
         catch (Exception ex)
         {
             Problem($"{label}: could not update Gun ammo fields: {ex.Message}");
+        }
+    }
+
+    /// <summary>Puts the entry's explicit mount.* and weapon.* values back after WeaponMount.Initialize() rescans the prefab.</summary>
+    private void ReapplyWeaponValuesAfterInitialize(object mount, SortedDictionary<string, JsonElement> values, string label)
+    {
+        try
+        {
+            ApplyValues(mount, "mount.", values, label);
+            var info = XenonReflection.GetMember(mount, "info");
+            if (info != null) ApplyValues(info, "weapon.", values, label);
+        }
+        catch (Exception ex)
+        {
+            Problem($"{label}: could not re-apply mount/weapon values after Initialize(): {ex.Message}");
+        }
+    }
+
+    /// <summary>
+    /// Applies optional 3D workshop ordnance values to a cloned prefab: Missile.blastYield (kg TNT) and
+    /// Missile.pierceDamage, the real values the game reads. Never touches vanilla prefabs. Unverified in game.
+    /// </summary>
+    private void TryApplyWorkshopOrdnance(XenResolvedMod mod, XenContentEntry entry, UnityEngine.GameObject? prefab, string label, bool reportMissing = true)
+    {
+        if (prefab == null) return;
+        var assets = GetWorkshopAssetsCached(mod, entry);
+        var ordnance = assets?.Scene?.Ordnance;
+        if (ordnance == null || (ordnance.BlastYield <= 0f && ordnance.PierceDamage <= 0f)) return;
+        try
+        {
+            var components = prefab.GetComponentsInChildren<UnityEngine.MonoBehaviour>(true)
+                .Where(c => c != null && (XenonReflection.FindField(c.GetType(), "blastYield") != null || XenonReflection.FindField(c.GetType(), "pierceDamage") != null))
+                .ToList();
+            if (components.Count == 0)
+            {
+                if (reportMissing) Problem($"{label}: workshop ordnance values are set but the prefab has no component with blastYield/pierceDamage; values were not applied.");
+                return;
+            }
+            var applied = 0;
+            foreach (var component in components)
+            {
+                if (ordnance.BlastYield > 0f && XenonReflection.FindField(component.GetType(), "blastYield") != null)
+                {
+                    if (XenonReflection.TrySetMember(component, "blastYield", ordnance.BlastYield)) applied++;
+                    else Problem($"{label}: could not set Missile.blastYield to {ordnance.BlastYield}.");
+                }
+                if (ordnance.PierceDamage > 0f && XenonReflection.FindField(component.GetType(), "pierceDamage") != null)
+                {
+                    if (XenonReflection.TrySetMember(component, "pierceDamage", ordnance.PierceDamage)) applied++;
+                    else Problem($"{label}: could not set Missile.pierceDamage to {ordnance.PierceDamage}.");
+                }
+            }
+            if (applied > 0)
+            {
+                lock (_gate) _workshopOrdnanceApplied++;
+                _log.LogInfo($"[Xenon] {label}: applied workshop ordnance values (blastYield {ordnance.BlastYield}, pierceDamage {ordnance.PierceDamage}) on {components.Count} component(s).");
+            }
+        }
+        catch (Exception ex)
+        {
+            Problem($"{label}: could not apply workshop ordnance values: {ex.Message}");
         }
     }
 
@@ -721,7 +796,11 @@ internal sealed class XenonApplier
                 {
                     var linkedInfo = XenonReflection.GetMember(mountClone, "info");
                     var linkedProjectile = XenonReflection.GetMember(linkedInfo, "weaponPrefab") as UnityEngine.GameObject;
-                    if (linkedProjectile != null) TryApplyWorkshopScene(mod, entry, linkedProjectile, label + " (projectile)");
+                    if (linkedProjectile != null)
+                    {
+                        TryApplyWorkshopScene(mod, entry, linkedProjectile, label + " (projectile)");
+                        TryApplyWorkshopOrdnance(mod, entry, linkedProjectile, label + " (projectile)");
+                    }
                 }
                 catch (Exception ex)
                 {
@@ -1040,7 +1119,11 @@ internal sealed class XenonApplier
                     var workshopMap = GetWorkshopMapInfo(mod, entry, label);
                     if (workshopMap != null)
                     {
-                        if (!string.IsNullOrWhiteSpace(workshopMap.RootScene))
+                        if (!string.IsNullOrWhiteSpace(workshopMap.RootScene) && entry.Values.ContainsKey("map.rootScene"))
+                        {
+                            _log.LogInfo($"[Xenon] {label}: entry map.rootScene is the authority; workshop root scene '{workshopMap.RootScene}' was not applied.");
+                        }
+                        else if (!string.IsNullOrWhiteSpace(workshopMap.RootScene))
                         {
                             if (IsSafeScenePath(workshopMap.RootScene))
                             {
@@ -1050,7 +1133,11 @@ internal sealed class XenonApplier
                             }
                             else Problem($"{label}: workshop map root scene '{workshopMap.RootScene}' is not a safe Assets/ path; ignored.");
                         }
-                        if (!string.IsNullOrWhiteSpace(workshopMap.TerrainScene))
+                        if (!string.IsNullOrWhiteSpace(workshopMap.TerrainScene) && entry.Values.ContainsKey("map.additiveScene"))
+                        {
+                            _log.LogInfo($"[Xenon] {label}: entry map.additiveScene is the authority; workshop additive scene '{workshopMap.TerrainScene}' was not applied.");
+                        }
+                        else if (!string.IsNullOrWhiteSpace(workshopMap.TerrainScene))
                         {
                             if (IsSafeScenePath(workshopMap.TerrainScene))
                             {

@@ -47,6 +47,13 @@ public sealed class WorkshopHardpointAsset
     public string AircraftKey { get; set; } = string.Empty;
 }
 
+/// <summary>Optional real prefab warhead values written by the Xenon 3D workshop (0 = keep the base prefab value).</summary>
+public sealed class WorkshopOrdnanceAsset
+{
+    public float BlastYield { get; set; }
+    public float PierceDamage { get; set; }
+}
+
 /// <summary>Readable form of assets/workshop/&lt;entryId&gt;.json written by the Xenon 3D workshop.</summary>
 public sealed class WorkshopSceneAsset
 {
@@ -62,6 +69,7 @@ public sealed class WorkshopSceneAsset
     public List<WorkshopPartAsset> Parts { get; set; } = new();
     public List<WorkshopHardpointAsset> Hardpoints { get; set; } = new();
     public WorkshopMapAsset? Map { get; set; }
+    public WorkshopOrdnanceAsset? Ordnance { get; set; }
 }
 
 /// <summary>Readable form of assets/materials/&lt;entryId&gt;.json.</summary>

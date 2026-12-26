@@ -186,7 +186,7 @@ public static class XenonCli
         if (!ApplySetArguments(entry, args, stderr)) return 1;
         var result = draft.Save(outPath, catalog.GameVersion);
         stdout.WriteLine($"Saved {outPath}: cloned {kind} '{key}' as new '{newKey}' ({newName}, entry {entry.Id}).");
-        stdout.WriteLine("The clone reuses the installed game's model and textures at runtime; this is not verified in game yet.");
+        stdout.WriteLine("The clone reuses the installed game's model and textures at runtime. New missile definitions were observed in game on 2026-12-26; other clone kinds, firing/damage and the newest loader payload are not verified in game yet.");
         PrintWarnings(result, stdout);
         return 0;
     }

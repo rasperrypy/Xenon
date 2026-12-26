@@ -509,7 +509,7 @@ public sealed class MainWindow : Window
             "3. Select a game entry: 'Add override' changes values of the vanilla entry; 'Clone as new' copies it and its game model into a new entry with its own key.",
             "4. Edit values in 'My mod'. Changed fields are highlighted. For editors, values only hold text, numbers or true/false. Map settings can be edited; airbases, roads and spawn points are shown read-only.",
             "5. Save the .xen into the mods folder next to NuclearOption.exe, or anywhere else. XenonPatcher installs the loader; the Xenon menu (F8 in game) enables and disables files in mods.",
-            "Runtime cloning of new aircraft, missiles, vehicles, weapons and maps is implemented in the loader but has not been tested inside the game by this build."
+            "In game on 2026-12-26, new missile definitions, generated loadout mounts, workshop meshes on cloned missiles and the F8 Added content tab worked. New aircraft, vehicles, weapons and maps, firing/damage and the newest loader payload are still unverified; see docs/VERIFICATION.md."
         })
             _rightBody.Children.Add(Label(line, 13, TextBrush));
 

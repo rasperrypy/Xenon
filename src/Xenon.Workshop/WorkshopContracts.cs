@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
 using System.Text.Json;
 using Xenon.Core.Editing;
@@ -211,6 +212,10 @@ public sealed class WorkshopScene
     public float Latitude { get; set; }
     public string TerrainScene { get; set; } = string.Empty;
     public string RootScene { get; set; } = string.Empty;
+    /// <summary>Optional real Missile.blastYield (kg TNT) for cloned projectile prefabs. 0 keeps the base prefab value.</summary>
+    public float OrdnanceBlastYield { get; set; }
+    /// <summary>Optional real Missile.pierceDamage for cloned projectile prefabs. 0 keeps the base prefab value.</summary>
+    public float OrdnancePierceDamage { get; set; }
 }
 
 /// <summary>A base entry opened in the workshop together with its draft entry and scene.</summary>
@@ -232,15 +237,32 @@ public sealed class WorkshopDocument
         BaseEntry = baseEntry;
         Install = install;
         ContentType = Classify(baseEntry, entry);
-        if (baseEntry != null)
-        {
-            Scene.RootScene = FieldValue("map.rootScene");
-            Scene.TerrainScene = FieldValue("map.additiveScene");
-            Scene.MapSizeX = ParseFloat(FieldValue("settings.mapSize.x"));
-            Scene.MapSizeY = ParseFloat(FieldValue("settings.mapSize.y"));
-            Scene.Latitude = ParseFloat(FieldValue("settings.latitude"));
-        }
+        SyncMapSceneFromFields();
     }
+
+    /// <summary>Copies the entry's map values into the workshop scene so exported scene fields never go stale.</summary>
+    public void SyncMapSceneFromFields()
+    {
+        var root = FieldValue("map.rootScene");
+        if (!string.IsNullOrWhiteSpace(root)) Scene.RootScene = root;
+        var additive = FieldValue("map.additiveScene");
+        if (!string.IsNullOrWhiteSpace(additive)) Scene.TerrainScene = additive;
+        var sizeX = ParseFloat(FieldValue("settings.mapSize.x"));
+        if (sizeX > 0f) Scene.MapSizeX = sizeX;
+        var sizeY = ParseFloat(FieldValue("settings.mapSize.y"));
+        if (sizeY > 0f) Scene.MapSizeY = sizeY;
+        var latitudeText = FieldValue("settings.latitude");
+        if (!string.IsNullOrWhiteSpace(latitudeText) && float.TryParse(latitudeText, NumberStyles.Float, CultureInfo.InvariantCulture, out var latitude)) Scene.Latitude = latitude;
+    }
+
+    public const string OrdnanceBlastYieldField = "ordnance.blastYield";
+    public const string OrdnancePierceDamageField = "ordnance.pierceDamage";
+
+    private static bool IsOrdnanceKind(string kind) =>
+        string.Equals(kind, XenKinds.Missile, StringComparison.Ordinal) || string.Equals(kind, XenKinds.Weapon, StringComparison.Ordinal);
+
+    private static string FormatOrdnance(float value) =>
+        value > 0f ? value.ToString("0.###", CultureInfo.InvariantCulture) : string.Empty;
 
     public string Kind => Entry.Kind;
 
@@ -269,8 +291,15 @@ public sealed class WorkshopDocument
         return false;
     }
 
+    private bool IsOrdnanceField(string path, out bool isBlastYield)
+    {
+        isBlastYield = string.Equals(path, OrdnanceBlastYieldField, StringComparison.OrdinalIgnoreCase);
+        return IsOrdnanceKind(Entry.Kind) && (isBlastYield || string.Equals(path, OrdnancePierceDamageField, StringComparison.OrdinalIgnoreCase));
+    }
+
     public string FieldValue(string path)
     {
+        if (IsOrdnanceField(path, out var ordnanceBlast)) return FormatOrdnance(ordnanceBlast ? Scene.OrdnanceBlastYield : Scene.OrdnancePierceDamage);
         if (Entry.TryGetEffectiveValue(path, out var value)) return XenValue.Format(value);
         if (BaseEntry != null && BaseEntry.Values.TryGetValue(path, out var baseValue)) return XenValue.Format(baseValue);
         return string.Empty;
@@ -278,6 +307,11 @@ public sealed class WorkshopDocument
 
     public bool TryGetField(string path, out string value)
     {
+        if (IsOrdnanceField(path, out var ordnanceBlast))
+        {
+            value = FormatOrdnance(ordnanceBlast ? Scene.OrdnanceBlastYield : Scene.OrdnancePierceDamage);
+            return true;
+        }
         if (Entry.TryGetEffectiveValue(path, out var raw)) { value = XenValue.Format(raw); return true; }
         if (BaseEntry != null && BaseEntry.Values.TryGetValue(path, out var baseRaw)) { value = XenValue.Format(baseRaw); return true; }
         value = string.Empty;
@@ -286,16 +320,38 @@ public sealed class WorkshopDocument
 
     public string BaseFieldValue(string path)
     {
+        if (IsOrdnanceField(path, out _)) return string.Empty;
         if (Entry.BaseValues.TryGetValue(path, out var value)) return XenValue.Format(value);
         if (BaseEntry != null && BaseEntry.Values.TryGetValue(path, out var baseValue)) return XenValue.Format(baseValue);
         return string.Empty;
     }
 
-    public bool IsModified(string path) => Entry.IsModified(path);
+    public bool IsModified(string path)
+    {
+        if (IsOrdnanceField(path, out var ordnanceBlast))
+            return (ordnanceBlast ? Scene.OrdnanceBlastYield : Scene.OrdnancePierceDamage) > 0f;
+        return Entry.IsModified(path);
+    }
 
     public bool SetField(string path, string text, out string error)
     {
         error = string.Empty;
+        if (IsOrdnanceField(path, out var ordnanceBlast))
+        {
+            var trimmed = (text ?? string.Empty).Trim();
+            if (trimmed.Length == 0)
+            {
+                if (ordnanceBlast) Scene.OrdnanceBlastYield = 0f; else Scene.OrdnancePierceDamage = 0f;
+                return true;
+            }
+            if (!float.TryParse(trimmed, NumberStyles.Float, CultureInfo.InvariantCulture, out var number) || float.IsNaN(number) || float.IsInfinity(number) || number < 0f)
+            {
+                error = "Enter zero or a positive number (use a dot for decimals), or leave it empty to keep the base prefab value.";
+                return false;
+            }
+            if (ordnanceBlast) Scene.OrdnanceBlastYield = number; else Scene.OrdnancePierceDamage = number;
+            return true;
+        }
         try
         {
             Entry.SetValueText(path, text, out error);
@@ -308,7 +364,15 @@ public sealed class WorkshopDocument
         }
     }
 
-    public IEnumerable<string> FieldPaths() => Entry.AllFieldPaths();
+    public IEnumerable<string> FieldPaths()
+    {
+        foreach (var path in Entry.AllFieldPaths()) yield return path;
+        if (IsOrdnanceKind(Entry.Kind))
+        {
+            yield return OrdnanceBlastYieldField;
+            yield return OrdnancePierceDamageField;
+        }
+    }
 
     /// <summary>Adds or replaces a file in the package assets and links it to this entry.</summary>
     public XenAssetRef AttachAsset(string path, string role, byte[] bytes, string description)

@@ -9,7 +9,35 @@ A Xenon mod is one `.xen` file: a ZIP with readable JSON and optional assets. Mo
 - place new content in the normal hangars, hardpoints and map picker through the loader;
 - be enabled or disabled from XenonPatcher or from the in-game Xenon menu (F8 by default).
 
-> **Status:** everything below builds, the test suite has 85 passing tests, the editor and patcher were launched and checked on this PC, the 3D Workshop export path was tested in a headless harness on the real game files, and the read-only scanner works on the installed 0.35.4 game. **The in-game loader has not been run inside Nuclear Option yet**, and the patcher has only been exercised on mock installs, not on the real game folder. Runtime behaviour of the loader, 3D Workshop assets in game, new content, maps, menus and the multiplayer version check is **UNVERIFIED IN GAME**. See [docs/VERIFICATION.md](docs/VERIFICATION.md).
+> **Status:** the solution builds, 88 tests pass, and the editor, 3D Workshop and patcher were launched and checked on this PC. The owner patched the real 0.35.4 game with XenonPatcher and ran it with one mod (`thatssickbro.xen`) on 2026-12-26. `BepInEx/LogOutput.log` from that run shows the Xenon loader starting, 1 enabled mod, 3 new missile definitions registered, 15 generated loadout mounts and 6 workshop scenes applied; the F8 menu, the generated mounts in the hangar weapon selector and a selected GPO-N weapon in the cockpit were seen in game. **Still unverified in game:** new aircraft, vehicles, weapons and maps, firing and damage, real `ordnance.blastYield`/`pierceDamage` values (the installed payload is older than the current source), mesh appearance in flight, the multiplayer version check and clean unpatch on the real game folder. The newest loader payload also still needs a re-patch and a new game run. See [docs/VERIFICATION.md](docs/VERIFICATION.md) and the [screenshot gallery](screenshots/README.md).
+
+## Screenshots
+
+More detail for each image: [screenshots/README.md](screenshots/README.md).
+
+**Editor and 3D Workshop**
+
+| | |
+| --- | --- |
+| ![Xenon Editor with the showcase mod](screenshots/01-editor-showcase-mod.png) Editor: showcase mod entries and values | ![3D Workshop, plane](screenshots/02-workshop-plane.png) 3D Workshop: new aircraft, real game mesh |
+| ![3D Workshop, missile](screenshots/03-workshop-missile.png) 3D Workshop: missile and nuke entries | ![3D Workshop, nuke](screenshots/04-workshop-nuke.png) 3D Workshop: nuke with real prefab warhead |
+| ![3D Workshop, car](screenshots/05-workshop-car.png) 3D Workshop: ground vehicle | ![3D Workshop, map](screenshots/06-workshop-map.png) 3D Workshop: map scene and airbases |
+
+**Patcher**
+
+![XenonPatcher](screenshots/07-patcher.png)
+
+XenonPatcher: game 0.35.4 detected, BepInEx 5.4.23.6 and the Xenon loader installed, clean unpatch available.
+
+**In game, Nuclear Option 0.35.4**
+
+| | |
+| --- | --- |
+| ![F8 Xenon menu, added content](screenshots/08-in-game-xenon-menu-added-content.png) F8 Xenon menu: added content from the mods | ![Cockpit with a modded GPO-N](screenshots/09-in-game-cockpit-modded-weapon.png) Cockpit with a modded GPO-N option |
+
+![Hangar weapon selector with generated mounts](screenshots/10-in-game-loadout-generated-mounts.png)
+
+Hangar weapon selector: generated loadout mounts for the new missiles.
 
 ## Requirements
 
@@ -54,7 +82,7 @@ Close Nuclear Option first. Start `XenonPatcher.exe`.
 4. **2. Installed mods** lists every `.xen` in `mods/`, shows validation problems, and enables or disables a mod by renaming it between `.xen` and `.xen.disabled`.
 5. **Clean unpatch** restores every original file, removes every file and folder XenonPatcher created (including the BepInEx runtime log, generated configs and cache that appear after the game has run), leaves your own files in place, and reports anything it left behind. Operation logs stay in `<game>/XenonPatcher/logs`; the backup record is removed after a successful unpatch.
 
-The real game folder has **not** been patched by XenonPatcher during development. Patch/unpatch safety is covered by tests on temporary mock installs only, so keep the baseline backup folder until you are satisfied.
+The owner patched the real game folder with XenonPatcher for an in-game test on 2026-12-26; **Clean unpatch** on that real folder has not been run yet. Patch/unpatch safety is covered by tests on temporary mock installs, so keep the baseline backup folder until you are satisfied.
 
 ## 3. Make or edit a mod with Xenon
 
@@ -68,7 +96,7 @@ Start `XenonEditor.exe`.
 
 Map settings (`settings.*`) and map fields (`map.*`) are editable. Airbases, roads and spawn points are shown read-only.
 
-New aircraft, missiles, vehicles, weapons and maps use **runtime cloning** of the installed game's models and prefabs. The loader code exists, but this has not been tested in game; see [docs/VERIFICATION.md](docs/VERIFICATION.md).
+New aircraft, missiles, vehicles, weapons and maps use **runtime cloning** of the installed game's models and prefabs. An in-game run on 2026-12-26 observed new missile definitions, their generated loadout mounts and cloned-missile workshop scenes; new aircraft, vehicles, weapons and maps were not part of that run. See [docs/VERIFICATION.md](docs/VERIFICATION.md).
 
 ### 3D Workshop
 
@@ -78,10 +106,10 @@ The editor includes a 3D Workshop for planes, missiles and nukes, ground vehicle
 2. Press **Open copy as new entry** to clone it into the open mod, or **Open as override** to edit vanilla values. An override saves values only; its mesh and parts are preview only and are not exported. **Open selected mod entry** reopens an entry already in the mod. If no mod is open, the workshop creates `com.owner.mymod` with the scanned game version.
 3. The viewport shows one representative real game mesh for the base model, or a clearly labelled preview box or terrain grid when a real mesh cannot be loaded. Left-drag orbits, the mouse wheel zooms, right-drag pans, **Reset view** restores the camera.
 4. Mesh: **Import OBJ...** replaces the mesh with your own Wavefront OBJ, **Export OBJ...** saves the current mesh, and **Reload game mesh** loads the game mesh again.
-5. Edit material colours, parts (add from templates, remove, hide/show, position, scale, material), hardpoint markers (name, position, weapon key, aircraft key, index), presets and stat fields (flight, mass, warhead, vehicle, map settings and so on).
-6. **Preview export** checks the package and assets without writing a file. **Save .xen** / **Save as...** write the mod. For each new entry the workshop adds `assets/workshop/<entryId>.json`, `assets/meshes/<entryId>.obj` and `assets/materials/<entryId>.json`, then validates and saves through the same path as the rest of the editor. An override is saved with its values only; any old workshop assets on that override are removed.
+5. Edit material colours, parts (add from templates, remove, hide/show, position, scale, material), hardpoint markers (name, position, weapon key, aircraft key, index), presets and stat fields (flight, mass, warhead, vehicle, map settings and so on). For missiles, nukes and bomb/missile weapon entries, the **Real prefab warhead (3D workshop)** group sets optional `ordnance.blastYield` (kg TNT) and `ordnance.pierceDamage` — the real `Missile` prefab values the game reads, not the display-only `weapon.blastDamage`. Leave them empty or 0 to keep the base prefab value. For weapon entries, adding, removing or applying a hardpoint rebuilds `integration.hardpoints` from the marker list (stale targets are dropped); for aircraft, vehicle and map entries the hardpoint markers are scene metadata only and do not add game hardpoint stations.
+6. **Preview export** checks the package and assets without writing a file. **Save .xen** / **Save as...** write the mod. For each new entry the workshop adds `assets/workshop/<entryId>.json`, `assets/meshes/<entryId>.obj` and `assets/materials/<entryId>.json`, then validates and saves through the same path as the rest of the editor. Map scene fields are synced from the entry values on save. An override is saved with its values only; any old workshop assets on that override are removed.
 
-The loader reads the workshop assets for **new** entries: it builds a mesh, replaces one representative renderer, recolours cloned materials, adds visible part markers, and uses the map latitude or size as a fallback. Generated preview meshes (preview boxes, map grid) are never applied to game models. Only one representative renderer is re-meshed, part markers are simple generated cubes, and textures are not exported. All of this is **UNVERIFIED IN GAME**.
+The loader reads the workshop assets for **new** entries: it builds a mesh, replaces one representative renderer, recolours cloned materials, adds visible part markers, applies optional real warhead values to cloned projectile prefabs, and uses the workshop map paths, latitude or size as a fallback only when the entry does not set them. Generated preview meshes (preview boxes, map grid) are never applied to game models. Only one representative renderer is re-meshed, part markers are simple generated cubes, non-weapon hardpoint markers are metadata only, and textures are not exported. In the 2026-12-26 in-game run this was observed for cloned missile prefabs (one mesh per projectile, a material recolour, 6 part markers and the F8 Added content summary). Other content types, the mesh in flight, workshop map fallback and the optional real warhead values on the current loader are **UNVERIFIED IN GAME**.
 
 ## 4. Try the example packages
 
@@ -90,7 +118,7 @@ Copy one or both files from `examples/` into `<game>/mods`:
 - `a19-tuned.xen` changes five values of `CAS1` (A-19 Brawler): max speed 235, G limit 8.5, corner speed 215, mass 10400, value 40. Use this first to check value overrides.
 - `xenon-showcase.xen` contains six entries: new aircraft `SAH-70 Vigilant` (from `CAS1`), new missile/bomb definition `PAB-125HDX` (from `bomb_125_HD`), new vehicle `AFV6-X` (from `6x6_1_AA`), new gunpod `XG-13 Gunpod` (from `Gunpod12.7mm`, with `weapon.pierceDamage` 220 and `weapon.blastDamage` 0.05, and an explicit hardpoint target on the new aircraft), new map `Xenon Valley` (from `Heartland`, latitude 46.5), and an override of `6x6_1_AA`.
 
-Loader support for the showcase (all **UNVERIFIED IN GAME**): a new missile definition now generates up to 8 complete loadout mount clones from vanilla mounts that use the same base missile, so `PAB-125HDX` may appear in the loadout of aircraft that offered `bomb_125_HD`. New weapon clones based on bomb or missile mounts now clone the projectile prefab and link it to a matching new missile definition from the same mod when one exists. Real warhead yield and penetration come from the prefab's `Missile.blastYield` and `Missile.pierceDamage`; `weapon.blastDamage` is display data and is not copied into them, so cloning a nuke keeps the base prefab's real yield. See [docs/VERIFICATION.md](docs/VERIFICATION.md).
+Loader support added for the showcase: a new missile definition generates up to 8 complete loadout mount clones from vanilla mounts that use the same base missile. This was observed in game on 2026-12-26 with three GPO-N-based missiles (15 mounts generated; options visible in the hangar weapon selector); `PAB-125HDX` itself was not part of that run. New weapon clones based on bomb or missile mounts clone the projectile prefab and link it to a matching new missile definition from the same mod when one exists (unverified in game). Real warhead yield and penetration come from the prefab's `Missile.blastYield` and `Missile.pierceDamage`; `weapon.blastDamage` is display data and is not copied into them. A new entry cloned in the 3D Workshop can set those real prefab values with `ordnance.blastYield`/`ordnance.pierceDamage`; this needs the current loader payload, which was not installed in the observed run, so those fields are still unverified in game. See [docs/VERIFICATION.md](docs/VERIFICATION.md).
 
 Both packages validate for game 0.35.4. Start the game after adding them. Check `BepInEx/LogOutput.log` for `[Xenon]` lines and press **F8** in game for the Xenon menu. A disabled file is renamed `.xen.disabled`; restart the game to apply an enable/disable change.
 
@@ -136,9 +164,10 @@ src/Xenon.Workshop/      3D Workshop library: scenes, OBJ mesh tools, real game 
 src/Xenon.Editor/        Xenon desktop editor + 3D Workshop window + --headless mode
 src/Xenon.Patcher/       XenonPatcher desktop app + Payload (loader + core + System.Text.Json closure)
 src/Xenon.Loader/        BepInEx 5 plugin: mod loading, value overrides, runtime clones, workshop assets, missile linking, maps, F8 menu
-tests/Xenon.Core.Tests/  85 xUnit tests
+tests/Xenon.Core.Tests/  88 xUnit tests
 examples/                Valid example .xen packages built from the real 0.35.4 catalog
 tools/make-payload.sh    Rebuilds the loader and refreshes src/Xenon.Patcher/Payload
+screenshots/             10 showcase screenshots (7 app, 3 in game) and the gallery index
 docs/                    Detailed documentation
 ```
 
@@ -148,7 +177,8 @@ docs/                    Detailed documentation
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) - projects, data flow, patcher safety, loader hooks and payload.
 - [docs/GAME-NOTES.md](docs/GAME-NOTES.md) - what was observed in Nuclear Option 0.35.4 and the public mod projects.
 - [docs/GAME-DEEP-DIVE.md](docs/GAME-DEEP-DIVE.md) - AssetRipper and ILSpy findings for 0.35.4 (units, weapons, nukes, prefabs, meshes, maps), with evidence tags.
-- [docs/VERIFICATION.md](docs/VERIFICATION.md) - what was tested here, what is unverified in game, and a manual checklist for the owner.
+- [docs/VERIFICATION.md](docs/VERIFICATION.md) - what was tested here, what was observed in game, what is unverified, and a manual checklist for the owner.
+- [screenshots/README.md](screenshots/README.md) - gallery of 10 showcase screenshots (7 app, 3 in game).
 
 ## Notes
 

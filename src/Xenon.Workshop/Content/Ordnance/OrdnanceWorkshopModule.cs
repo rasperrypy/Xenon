@@ -13,13 +13,15 @@ namespace Xenon.Workshop.Content.Ordnance;
 /// <c>missile</c> entries (MissileDefinition, <c>definition.*</c> fields) and
 /// <c>weapon</c> entries (WeaponMount / WeaponInfo, <c>mount.*</c> and <c>weapon.*</c> fields).
 /// Every preset and stat field is checked against the entry first; nothing here throws for missing fields.
-/// All loader behaviour for new or changed ordnance is unverified in game.
+/// In game on 2026-12-26, new missile definitions, generated loadout mounts and workshop mesh/material/part
+/// application on cloned missile prefabs were observed. Other ordnance loader paths and the real prefab
+/// warhead values are unverified in game.
 /// </summary>
 public sealed class OrdnanceWorkshopModule : IWorkshopModule
 {
     public string Id => "ordnance";
     public string Title => "Missiles & Nukes";
-    public string Summary => "Missiles, bombs, guided weapons and nuclear weapons: edit real MissileDefinition and WeaponMount/WeaponInfo fields, design parts and material colours, and attach a custom mesh. Loader behaviour is unverified in game.";
+    public string Summary => "Missiles, bombs, guided weapons and nuclear weapons: edit real MissileDefinition and WeaponMount/WeaponInfo fields, design parts and material colours, and attach a custom mesh. New missiles, generated mounts and workshop meshes on cloned missiles were seen in game; other ordnance paths and real warhead values are unverified in game.";
     public WorkshopContentType Type => WorkshopContentType.Missile;
 
     public bool Supports(WorkshopContentType type) => type == WorkshopContentType.Missile || type == WorkshopContentType.Nuke;
@@ -401,6 +403,7 @@ public sealed class OrdnanceWorkshopModule : IWorkshopModule
             Add(identity, document, "weapon.description", "Weapon description", "Description text.", true);
             Add(identity, document, "mount.description", "Mount description", "Description text.", true);
             if (identity.Fields.Count > 0) groups.Add(identity);
+            AddOrdnanceGroup(groups, document);
             return groups;
         }
 
@@ -458,7 +461,41 @@ public sealed class OrdnanceWorkshopModule : IWorkshopModule
         Add(missileIdentity, document, "definition.description", "Description", "Description text.", true);
         Add(missileIdentity, document, "definition.workshopTag", "Workshop tag", "Workshop tag.", true);
         if (missileIdentity.Fields.Count > 0) groups.Add(missileIdentity);
+        AddOrdnanceGroup(groups, document);
         return groups;
+    }
+
+    /// <summary>
+    /// Real prefab warhead values. The game reads Missile.blastYield (kg TNT) and Missile.pierceDamage from the
+    /// projectile prefab, not from WeaponInfo.blastDamage/pierceDamage. These virtual fields are stored in the
+    /// workshop scene asset and applied by the loader to cloned projectile prefabs. Unverified in game.
+    /// </summary>
+    private static void AddOrdnanceGroup(List<WorkshopFieldGroup> groups, WorkshopDocument document)
+    {
+        if (document == null) return;
+        var gun = string.Equals(document.Entry.Kind, XenKinds.Weapon, StringComparison.Ordinal) &&
+                  string.Equals(document.FieldValue("weapon.gun"), "true", StringComparison.OrdinalIgnoreCase);
+        if (gun) return;
+        var group = new WorkshopFieldGroup
+        {
+            Title = "Real prefab warhead (3D workshop)",
+            Description = "Optional real Missile.blastYield (kg TNT) and Missile.pierceDamage on cloned projectile prefabs. Leave empty or 0 to keep the base prefab value. WeaponInfo.blastDamage/pierceDamage above are display values and do not change explosion yield. Not verified in game."
+        };
+        group.Fields.Add(new WorkshopField
+        {
+            Path = WorkshopDocument.OrdnanceBlastYieldField,
+            Label = "Blast yield (kg TNT)",
+            Value = document.FieldValue(WorkshopDocument.OrdnanceBlastYieldField),
+            Hint = "Real Missile.blastYield on the cloned projectile prefab. Examples from 0.35.4: 1.5 kt = 1500000, 20 kt = 20000000, 250 kt = 250000000. Empty keeps the base prefab value."
+        });
+        group.Fields.Add(new WorkshopField
+        {
+            Path = WorkshopDocument.OrdnancePierceDamageField,
+            Label = "Pierce damage (prefab)",
+            Value = document.FieldValue(WorkshopDocument.OrdnancePierceDamageField),
+            Hint = "Real Missile.pierceDamage on the cloned projectile prefab. Empty keeps the base prefab value."
+        });
+        groups.Add(group);
     }
 
     private static void Add(WorkshopFieldGroup group, WorkshopDocument document, string path, string label, string hint = "", bool readOnly = false)
