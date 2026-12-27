@@ -186,6 +186,7 @@ docs/                    Detailed documentation
 
 ## Documentation
 
+- [Wiki](https://github.com/rasperrypy/Xenon/wiki) - full user and developer guide (installation, patching, editor, 3D Workshop, CLI, package format, loader and patcher internals, CI, verification, game notes, roadmap).
 - [docs/PACKAGE-FORMAT.md](docs/PACKAGE-FORMAT.md) - the `.xen` format and validation rules.
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) - projects, data flow, patcher safety, loader hooks and payload.
 - [docs/GAME-NOTES.md](docs/GAME-NOTES.md) - what was observed in Nuclear Option 0.35.4 and the public mod projects.
