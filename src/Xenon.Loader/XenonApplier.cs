@@ -39,6 +39,12 @@ internal sealed class XenonApplier
     private int _generatedWeaponMounts;
     private int _projectilePrefabsCloned;
     private int _workshopOrdnanceApplied;
+    private readonly List<UnityEngine.GameObject> _runtimePrefabs = new();
+    private readonly List<UnityEngine.Component> _clientPrefabs = new();
+    private readonly HashSet<string> _reportedOnce = new(StringComparer.Ordinal);
+    private readonly HashSet<int> _usedPrefabHashes = new();
+    private bool _prefabHashPoolSeeded;
+    private UnityEngine.GameObject? _runtimePrefabRoot;
 
     public XenonApplier(ManualLogSource log, List<XenResolvedMod> mods)
     {
@@ -75,6 +81,210 @@ internal sealed class XenonApplier
         _log.LogError("[Xenon] " + message);
     }
 
+    private void ProblemOnce(string message)
+    {
+        lock (_gate)
+        {
+            if (!_reportedOnce.Add(message)) return;
+        }
+        Problem(message);
+    }
+
+    // ------------------------------------------------------------------ runtime prefab lifetimes
+
+    private UnityEngine.GameObject EnsureRuntimePrefabRoot()
+    {
+        if (_runtimePrefabRoot != null) return _runtimePrefabRoot;
+        var root = new UnityEngine.GameObject("Xenon_RuntimePrefabs");
+        UnityEngine.Object.DontDestroyOnLoad(root);
+        root.SetActive(false);
+        _runtimePrefabRoot = root;
+        return root;
+    }
+
+    /// <summary>
+    /// Remembers a cloned prefab so it is not destroyed when the game changes scenes, and gives any NetworkIdentity
+    /// on it a stable unique prefab hash. The clone stays active while it is set up because WeaponMount.Initialize
+    /// scans active children; PreserveRuntimePrefabs moves it under an inactive DontDestroyOnLoad holder at the end.
+    /// </summary>
+    private void TrackRuntimePrefab(UnityEngine.GameObject prefab, string seed)
+    {
+        if (prefab == null) return;
+        lock (_gate) _runtimePrefabs.Add(prefab);
+        AssignCloneNetworkIdentity(prefab, seed);
+    }
+
+    private void AssignCloneNetworkIdentity(UnityEngine.GameObject prefab, string seed)
+    {
+        var identityType = XenonReflection.Type("Mirage.NetworkIdentity");
+        if (identityType == null) return;
+        UnityEngine.Component[] identities;
+        try { identities = prefab.GetComponentsInChildren(identityType, true); }
+        catch (Exception ex)
+        {
+            ProblemOnce($"Could not inspect cloned prefab '{prefab.name}' for NetworkIdentity components: {ex.Message}");
+            return;
+        }
+        for (var i = 0; i < identities.Length; i++)
+        {
+            var identity = identities[i];
+            if (identity == null) continue;
+            // Clones copy the base prefab's serialized hash. Reusing it makes ClientObjectManager refuse the
+            // registration ("Prefab with hash ... already registered") and makes clients spawn the vanilla prefab.
+            var hash = ReservePrefabHash(i == 0 ? seed : seed + "#" + i);
+            if (hash == 0 || !XenonReflection.TrySetMember(identity, "PrefabHash", hash))
+            {
+                Problem($"Could not give cloned prefab '{prefab.name}' its own network prefab hash.");
+                continue;
+            }
+            lock (_gate) _clientPrefabs.Add(identity);
+        }
+    }
+
+    /// <summary>Returns a hash not used by any vanilla or already assigned cloned prefab; 0 when every try collides.</summary>
+    private int ReservePrefabHash(string seed)
+    {
+        for (var attempt = 0; attempt < 16; attempt++)
+        {
+            var hash = StablePrefabHash(attempt == 0 ? seed : seed + "#" + attempt);
+            lock (_gate)
+            {
+                if (_usedPrefabHashes.Add(hash)) return hash;
+            }
+        }
+        return 0;
+    }
+
+    private void SeedPrefabHashes(object encyclopedia)
+    {
+        if (_prefabHashPoolSeeded) return;
+        _prefabHashPoolSeeded = true;
+        var identityType = XenonReflection.Type("Mirage.NetworkIdentity");
+        if (identityType == null) return;
+        try
+        {
+            // The game registers one unitPrefab per definition (plus the player/airbase/formation prefabs).
+            // Avoid those hashes so a cloned prefab can never collide with a vanilla registration.
+            foreach (var listName in new[] { "aircraft", "vehicles", "missiles", "buildings", "ships", "scenery", "otherUnits" })
+            {
+                foreach (var definition in XenonReflection.Enumerate(XenonReflection.GetMember(encyclopedia, listName)))
+                {
+                    if (!(XenonReflection.GetMember(definition, "unitPrefab") is UnityEngine.GameObject prefab)) continue;
+                    foreach (var identity in prefab.GetComponentsInChildren(identityType, true))
+                    {
+                        if (identity == null) continue;
+                        if (XenonReflection.GetMember(identity, "PrefabHash") is int hash && hash != 0)
+                        {
+                            lock (_gate) _usedPrefabHashes.Add(hash);
+                        }
+                    }
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            ProblemOnce("Could not collect existing prefab hashes; cloned prefabs use their own hashes only: " + ex.Message);
+        }
+    }
+
+    private static int StablePrefabHash(string seed)
+    {
+        // FNV-1a 32-bit over a deterministic seed, so host and clients agree on cloned prefab hashes.
+        unchecked
+        {
+            var hash = 2166136261u;
+            foreach (var value in System.Text.Encoding.UTF8.GetBytes("xenon.prefab:" + seed))
+            {
+                hash ^= value;
+                hash *= 16777619u;
+            }
+            return hash == 0u ? 1 : (int)hash;
+        }
+    }
+
+    /// <summary>
+    /// Moves every cloned prefab under an inactive DontDestroyOnLoad holder so it survives scene loads, and clears
+    /// the serialized NetworkIdentity._hasSpawned flag that the template's own Awake set. Instances made from the
+    /// template then start clean and run their Awake normally.
+    /// </summary>
+    private void PreserveRuntimePrefabs()
+    {
+        List<UnityEngine.GameObject> prefabs;
+        lock (_gate) prefabs = _runtimePrefabs.ToList();
+        if (prefabs.Count == 0) return;
+        UnityEngine.GameObject root;
+        try { root = EnsureRuntimePrefabRoot(); }
+        catch (Exception ex) { Problem("Could not create the runtime prefab holder: " + ex.Message); return; }
+
+        var identityType = XenonReflection.Type("Mirage.NetworkIdentity");
+        var kept = 0;
+        foreach (var prefab in prefabs)
+        {
+            if (prefab == null) continue;
+            try
+            {
+                // activeSelf stays true under the inactive holder, so instances made from the template are active.
+                if (!prefab.activeSelf) prefab.SetActive(true);
+                prefab.transform.SetParent(root.transform, false);
+                if (identityType != null)
+                {
+                    foreach (var identity in prefab.GetComponentsInChildren(identityType, true))
+                    {
+                        if (identity == null) continue;
+                        if (!XenonReflection.TrySetMember(identity, "_hasSpawned", false))
+                            Problem($"Could not reset NetworkIdentity state on cloned prefab '{prefab.name}'.");
+                    }
+                }
+                kept++;
+            }
+            catch (Exception ex)
+            {
+                Problem($"Could not keep cloned prefab '{prefab.name}' alive across scene loads: {ex.Message}");
+            }
+        }
+        int networkable;
+        lock (_gate) networkable = _clientPrefabs.Count;
+        _log.LogInfo($"[Xenon] Kept {kept} cloned prefab(s) alive across scene loads under inactive '{root.name}'; {networkable} cloned NetworkIdentity component(s) get unique prefab hashes.");
+    }
+
+    /// <summary>
+    /// Called after the game registers its own prefabs on client/host start. Registers the cloned prefabs that are
+    /// not UnitDefinition.unitPrefab entries (for example per-mount projectile prefabs) so remote clients can spawn
+    /// them by prefab hash. Re-registering the same prefab is accepted by Mirage.
+    /// </summary>
+    public void RegisterClonePrefabs(object? clientObjectManager)
+    {
+        if (clientObjectManager == null) return;
+        List<UnityEngine.Component> identities;
+        lock (_gate) identities = _clientPrefabs.ToList();
+        var sample = identities.FirstOrDefault(x => x != null);
+        if (sample == null) return;
+        var method = clientObjectManager.GetType().GetMethods(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)
+            .FirstOrDefault(m => string.Equals(m.Name, "RegisterPrefab", StringComparison.Ordinal) &&
+                                 m.GetParameters().Length == 1 && m.GetParameters()[0].ParameterType.IsInstanceOfType(sample));
+        if (method == null)
+        {
+            ProblemOnce("ClientObjectManager.RegisterPrefab(NetworkIdentity) was not found; cloned prefabs may not spawn on remote clients.");
+            return;
+        }
+        var registered = 0;
+        foreach (var identity in identities)
+        {
+            if (identity == null) continue;
+            try
+            {
+                method.Invoke(clientObjectManager, new object[] { identity });
+                registered++;
+            }
+            catch (Exception ex)
+            {
+                var inner = ex is TargetInvocationException tie && tie.InnerException != null ? tie.InnerException : ex;
+                ProblemOnce($"Could not register cloned prefab '{identity.name}' with the client object manager: {inner.Message}");
+            }
+        }
+        _log.LogInfo($"[Xenon] Registered {registered}/{identities.Count} cloned prefab network identities with the client object manager.");
+    }
+
     // ------------------------------------------------------------------ encyclopedia
 
     public void ApplyEncyclopedia(object? encyclopedia)
@@ -87,34 +297,43 @@ internal sealed class XenonApplier
         }
         if (_mods.Count == 0) return;
 
+        SeedPrefabHashes(encyclopedia);
         _log.LogInfo("[Xenon] Applying mods to the game encyclopedia...");
-        foreach (var (mod, entry) in AllEntries().Where(x => x.Entry.Kind != XenKinds.Map && x.Entry.IsOverride).ToList())
+        try
         {
-            try { ApplyUnitOrWeaponOverride(mod, entry, encyclopedia); }
-            catch (Exception ex) { Problem($"{mod.Id}/{entry.Id}: override failed: {ex.Message}"); }
-        }
-
-        foreach (var kind in new[] { XenKinds.Aircraft, XenKinds.Missile, XenKinds.Vehicle, XenKinds.Weapon })
-        {
-            foreach (var (mod, entry) in AllEntries().Where(x => x.Entry.Kind == kind && x.Entry.IsNew).ToList())
+            foreach (var (mod, entry) in AllEntries().Where(x => x.Entry.Kind != XenKinds.Map && x.Entry.IsOverride).ToList())
             {
-                try
+                try { ApplyUnitOrWeaponOverride(mod, entry, encyclopedia); }
+                catch (Exception ex) { Problem($"{mod.Id}/{entry.Id}: override failed: {ex.Message}"); }
+            }
+
+            foreach (var kind in new[] { XenKinds.Aircraft, XenKinds.Missile, XenKinds.Vehicle, XenKinds.Weapon })
+            {
+                foreach (var (mod, entry) in AllEntries().Where(x => x.Entry.Kind == kind && x.Entry.IsNew).ToList())
                 {
-                    if (kind == XenKinds.Weapon) RegisterNewWeapon(mod, entry, encyclopedia);
-                    else RegisterNewUnit(mod, entry, encyclopedia);
-                }
-                catch (Exception ex)
-                {
-                    Problem($"{mod.Id}/{entry.Id}: could not register new {kind}: {ex.Message}");
+                    try
+                    {
+                        if (kind == XenKinds.Weapon) RegisterNewWeapon(mod, entry, encyclopedia);
+                        else RegisterNewUnit(mod, entry, encyclopedia);
+                    }
+                    catch (Exception ex)
+                    {
+                        Problem($"{mod.Id}/{entry.Id}: could not register new {kind}: {ex.Message}");
+                    }
                 }
             }
+
+            try { CreateMountsForNewMissiles(encyclopedia); }
+            catch (Exception ex) { Problem("Loadout generation for new missiles failed: " + ex.Message); }
+
+            try { ApplyWeaponHardpoints(encyclopedia); }
+            catch (Exception ex) { Problem("Weapon hardpoint integration failed: " + ex.Message); }
         }
-
-        try { CreateMountsForNewMissiles(encyclopedia); }
-        catch (Exception ex) { Problem("Loadout generation for new missiles failed: " + ex.Message); }
-
-        try { ApplyWeaponHardpoints(encyclopedia); }
-        catch (Exception ex) { Problem("Weapon hardpoint integration failed: " + ex.Message); }
+        finally
+        {
+            // Cloned prefabs live in the scene that loaded the encyclopedia; keep them alive before it unloads.
+            PreserveRuntimePrefabs();
+        }
 
         _log.LogInfo($"[Xenon] Encyclopedia ready: {_appliedOverrides} overrides applied, {NewEntriesRegistered} new entries registered, {_generatedWeaponMounts} loadout mounts generated for new missiles, {_workshopScenesApplied} workshop scenes applied (meshes {_workshopMeshesReplaced}, parts {_workshopPartsAdded}).");
     }
@@ -239,6 +458,7 @@ internal sealed class XenonApplier
             {
                 try { prefabGo.name = "Xenon_" + entry.Key + "_Prefab"; } catch { /* cosmetic */ }
                 RebindDefinition(prefabGo, clone);
+                TrackRuntimePrefab(prefabGo, "unit:" + mod.Id + ":" + entry.Key);
                 registeredPrefab = prefabGo;
                 if (!XenonReflection.TrySetMember(clone, "unitPrefab", prefabClone))
                 {
@@ -354,6 +574,7 @@ internal sealed class XenonApplier
         }
         try { prefabGo.name = "Xenon_" + entry.Key + "_Prefab"; } catch { /* cosmetic */ }
         RebindInfo(prefabGo, infoClone);
+        TrackRuntimePrefab(prefabGo, "weapon:" + mod.Id + ":" + entry.Key);
         if (!XenonReflection.TrySetMember(clone, "prefab", prefabClone))
         {
             Problem($"{label}: could not assign the cloned weapon prefab; new weapon was not registered.");
@@ -480,6 +701,7 @@ internal sealed class XenonApplier
             }
             try { projectileGo.name = "Xenon_" + entry.Key + "_Projectile"; } catch { /* cosmetic */ }
             RebindInfo(projectileGo, infoClone);
+            TrackRuntimePrefab(projectileGo, "projectile:" + mod.Id + ":" + entry.Key);
 
             var baseDefKey = XenonReflection.StringMember(baseDefinition, "jsonKey");
             var newMissile = FindMatchingNewMissile(encyclopedia, mod, baseDefKey, out var newKey);
@@ -880,6 +1102,8 @@ internal sealed class XenonApplier
             RebindMissileReferences(mountPrefabGo, definitionClone);
             RebindInfo(projectileGo, infoClone);
             RebindInfo(mountPrefabGo, infoClone);
+            TrackRuntimePrefab(mountPrefabGo, "generated:" + newKey + ":mount");
+            TrackRuntimePrefab(projectileGo, "generated:" + newKey + ":projectile");
             if (!XenonReflection.TrySetMember(infoClone, "weaponPrefab", projectileClone) ||
                 !XenonReflection.TrySetMember(mountClone, "info", infoClone) ||
                 !XenonReflection.TrySetMember(mountClone, "prefab", mountPrefabClone))

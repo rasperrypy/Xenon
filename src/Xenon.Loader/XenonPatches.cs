@@ -17,6 +17,7 @@ internal static class XenonPatches
     public static void Install(Harmony harmony, XenonPlugin plugin, XenonApplier applier, List<string> problems)
     {
         PatchEncyclopedia(harmony, plugin, applier, problems);
+        PatchPrefabRegistration(harmony, plugin, problems);
         PatchMapLoader(harmony, plugin, applier, problems);
         PatchLevelInfo(harmony, plugin, applier, problems);
         PatchAirbase(harmony, plugin, applier, problems);
@@ -31,6 +32,19 @@ internal static class XenonPatches
         if (target == null) { problems.Add("Encyclopedia.AfterLoad was not found; value overrides and new units are disabled."); plugin.Logger.LogWarning("[Xenon] Encyclopedia.AfterLoad was not found."); return; }
         var postfix = new HarmonyMethod(typeof(XenonPatches).GetMethod(nameof(EncyclopediaAfterLoadPostfix), BindingFlags.Static | BindingFlags.NonPublic));
         harmony.Patch(target, postfix: postfix);
+    }
+
+    private static void PatchPrefabRegistration(Harmony harmony, XenonPlugin plugin, List<string> problems)
+    {
+        var type = XenonReflection.Type("NetworkManagerNuclearOption") ?? XenonReflection.Type("NuclearOption.Networking.NetworkManagerNuclearOption");
+        var target = type == null ? null : AccessTools.Method(type, "RegisterPrefabs", Type.EmptyTypes);
+        if (target == null)
+        {
+            problems.Add("NetworkManagerNuclearOption.RegisterPrefabs was not found; cloned prefabs may not spawn on remote clients.");
+            plugin.Logger.LogWarning("[Xenon] NetworkManagerNuclearOption.RegisterPrefabs was not found.");
+            return;
+        }
+        harmony.Patch(target, postfix: new HarmonyMethod(typeof(XenonPatches).GetMethod(nameof(RegisterPrefabsPostfix), BindingFlags.Static | BindingFlags.NonPublic)));
     }
 
     private static void PatchMapLoader(Harmony harmony, XenonPlugin plugin, XenonApplier applier, List<string> problems)
@@ -102,6 +116,16 @@ internal static class XenonPatches
     {
         try { XenonPlugin.Active?.Applier?.ApplyEncyclopedia(__instance); }
         catch (Exception ex) { XenonPlugin.Active?.Logger.LogError("[Xenon] Encyclopedia postfix failed: " + ex); }
+    }
+
+    private static void RegisterPrefabsPostfix(object __instance)
+    {
+        try
+        {
+            var manager = XenonReflection.GetMember(__instance, "ClientObjectManager");
+            XenonPlugin.Active?.Applier?.RegisterClonePrefabs(manager);
+        }
+        catch (Exception ex) { XenonPlugin.Active?.Logger.LogError("[Xenon] RegisterPrefabs postfix failed: " + ex); }
     }
 
     private static void MapLoaderOnEnablePostfix(object __instance)

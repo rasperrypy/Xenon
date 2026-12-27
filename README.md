@@ -39,7 +39,7 @@ Xenon lets you change Nuclear Option aircraft, missiles, ground vehicles, weapon
 
 - Build: Release solution builds with 0 warnings and 0 errors. Tests: **88 passed**.
 - **In game 2026-12-26:** loader started, 1 mod, 3 new missile definitions, 15 generated loadout mounts, 6 workshop scenes applied. F8 menu, hangar mounts and a modded GPO-N in the cockpit were seen.
-- **In game 2026-12-27:** cloned-prefab lifetime and prefab-hash fix. Loader log had no warnings; a KR-67 Ifrit with a generated GPO-N (250kt) mount spawned and flew; `Player.log` had 0 exceptions.
+- **In game 2026-12-27:** cloned-prefab lifetime and prefab-hash fix. Loader log had no warnings; the clones were kept, given unique hashes and registered with the client object manager; a KR-67 Ifrit with a GPO-N (250kt) forward-weapon-bay row selected spawned and flew; `Player.log` had 0 exceptions. The game does not log which same-name row was equipped, so a generated mount in flight is still unproven (see [docs/VERIFICATION.md](docs/VERIFICATION.md)).
 - **Not yet verified in game:** firing and blast/damage, new aircraft, vehicles, weapons and maps, real `ordnance.blastYield`/`pierceDamage` effects, mesh in flight, multiplayer version check and clean unpatch on the real folder. See [docs/VERIFICATION.md](docs/VERIFICATION.md).
 
 ## Quick start
