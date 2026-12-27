@@ -1,5 +1,8 @@
 # Xenon
 
+[![CI](https://github.com/rasperrypy/Xenon/actions/workflows/ci.yml/badge.svg)](https://github.com/rasperrypy/Xenon/actions/workflows/ci.yml)
+[![Release](https://github.com/rasperrypy/Xenon/actions/workflows/release.yml/badge.svg)](https://github.com/rasperrypy/Xenon/actions/workflows/release.yml)
+
 Xenon is a modding toolset for **Nuclear Option** (Unity 6, game version 0.35.x, Steam app 2168680). It includes a desktop editor with a 3D Workshop, a safe patcher, an in-game BepInEx 5 loader and menu, a read-only game scanner, and a shared core library.
 
 A Xenon mod is one `.xen` file: a ZIP with readable JSON and optional assets. Mods can:
@@ -66,6 +69,15 @@ XenonPatcher ships the loader payload from `src/Xenon.Patcher/Payload`. If that 
 ```bash
 bash tools/make-payload.sh
 ```
+
+### CI and automatic releases
+
+Two GitHub Actions workflows run on `windows-latest`:
+
+- **CI** (`.github/workflows/ci.yml`) builds `XENON.sln` in Release and runs the 88 tests on every push to `main` and on every pull request.
+- **Release** (`.github/workflows/release.yml`) builds and tests `main`, then reads `<Version>` from `src/Xenon.Core/Xenon.Core.csproj`. If the tag `v<version>` does not exist yet, it creates the tag and a GitHub Release with `Xenon-<version>-win-x64.zip`. The zip holds the published `XenonEditor` and `XenonPatcher` (with the loader payload), `examples/`, `docs/`, `screenshots/` and `README.md`. The apps need the .NET 8 runtime. Pushing a `v*` tag also creates or updates that tag's release.
+
+To publish a new version, raise `<Version>` in `src/Xenon.Core/Xenon.Core.csproj`, commit and push to `main`. Commits that do not change the version do not create a new release.
 
 ## 2. Patch the game with XenonPatcher
 
@@ -169,6 +181,7 @@ examples/                Valid example .xen packages built from the real 0.35.4 
 tools/make-payload.sh    Rebuilds the loader and refreshes src/Xenon.Patcher/Payload
 screenshots/             10 showcase screenshots (7 app, 3 in game) and the gallery index
 docs/                    Detailed documentation
+.github/workflows/       GitHub Actions CI and automatic release workflows
 ```
 
 ## Documentation

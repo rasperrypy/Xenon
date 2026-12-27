@@ -1,0 +1,35 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-test:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up .NET 8
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+
+      - name: Restore
+        run: dotnet restore XENON.sln
+
+      - name: Build (Release)
+        run: dotnet build XENON.sln -c Release --no-restore -v q -nologo
+
+      - name: Test
+        run: dotnet test tests/Xenon.Core.Tests/Xenon.Core.Tests.csproj -c Release --no-build -v q -nologo
